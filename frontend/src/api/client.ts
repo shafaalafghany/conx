@@ -1,4 +1,5 @@
 // Unified API client that auto-switches between Wails Native IPC and Web REST/WS mode
+import type { SettingsExportOptions, SettingsImportOptions } from '../types';
 
 export const isWails = (): boolean => {
   return typeof (window as any).go?.main?.App !== 'undefined';
@@ -627,7 +628,7 @@ export const api = {
   },
 
   exportSettings: async (
-    options = { includeVMs: true, includeDatabases: true, includeRedis: true }
+    options: SettingsExportOptions = { includeVMs: true, includeDatabases: true, includeRedis: true }
   ): Promise<string> => {
     if (isWails()) {
       return getWailsApp().ExportSettings(options);
@@ -642,7 +643,7 @@ export const api = {
   },
 
   exportSettingsToFile: async (
-    options = { includeVMs: true, includeDatabases: true, includeRedis: true }
+    options: SettingsExportOptions = { includeVMs: true, includeDatabases: true, includeRedis: true }
   ): Promise<string> => {
     if (isWails() && getWailsApp().ExportSettingsToFile) {
       return getWailsApp().ExportSettingsToFile(options);
@@ -664,7 +665,12 @@ export const api = {
 
   importSettings: async (
     rawJson: string,
-    options = { includeVMs: true, includeDatabases: true, includeRedis: true, replaceExisting: false }
+    options: SettingsImportOptions = {
+      includeVMs: true,
+      includeDatabases: true,
+      includeRedis: true,
+      replaceExisting: false,
+    }
   ): Promise<{ vmsImported: number; databasesImported: number; redisImported: number }> => {
     if (isWails()) {
       return getWailsApp().ImportSettings(rawJson, options);
