@@ -8,13 +8,13 @@
   "frontend:dev:serverUrl": "auto",
   "author": {
     "name": "Shafa Alafghany",
-    "email": "[EMAIL_ADDRESS]"
+    "email": "example@domain.com"
   },
   "info": {
-    "companyName": "Dawn",
+    "companyName": "Atkz",
     "productName": "Conx",
-    "productVersion": "0.1.0",
+    "productVersion": "0.2.0",
     "copyright": "Copyright 2026",
-    "comments": "High-Performance Systems & Database Workstation"
+    "comments": "High-Performance Systems and Database Workstation"
   }
 }

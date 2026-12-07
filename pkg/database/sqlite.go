@@ -294,3 +294,37 @@ func (s *Storage) ListQueryHistory(connectionID string, limit int) ([]QueryHisto
 	}
 	return entries, nil
 }
+
+// ResetAllData permanently deletes all stored VMs, database connections, Redis connections,
+// saved queries, and command/query history from the local SQLite database.
+func (s *Storage) ResetAllData() error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return fmt.Errorf("failed to start reset transaction: %w", err)
+	}
+	defer func() {
+		_ = tx.Rollback()
+	}()
+
+	tables := []string{
+		"redis_command_history",
+		"redis_connections",
+		"query_history",
+		"saved_queries",
+		"databases",
+		"vms",
+	}
+
+	for _, table := range tables {
+		if _, err := tx.Exec(fmt.Sprintf("DELETE FROM %s", table)); err != nil {
+			return fmt.Errorf("failed to clear %s: %w", table, err)
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("failed to commit reset transaction: %w", err)
+	}
+
+	_, _ = s.db.Exec("VACUUM")
+	return nil
+}

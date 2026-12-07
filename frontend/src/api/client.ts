@@ -615,7 +615,17 @@ export const api = {
     return res.json();
   },
 
-  // --- Settings Import / Export ---
+  // --- Settings Reset / Import / Export ---
+  resetAllData: async (): Promise<void> => {
+    if (isWails()) {
+      return getWailsApp().ResetAllData();
+    }
+    const res = await fetch('/api/settings/reset', {
+      method: 'POST',
+    });
+    if (!res.ok) throw new Error(await res.text());
+  },
+
   exportSettings: async (
     options = { includeVMs: true, includeDatabases: true, includeRedis: true }
   ): Promise<string> => {
