@@ -614,4 +614,14 @@ export const api = {
     if (!res.ok) throw new Error(await res.text());
     return res.json();
   },
+
+  resetAllData: async (): Promise<void> => {
+    if (isWails()) {
+      return getWailsApp().ResetAllData();
+    }
+    const res = await fetch('/api/settings/reset', {
+      method: 'POST',
+    });
+    if (!res.ok) throw new Error(await res.text());
+  },
 };

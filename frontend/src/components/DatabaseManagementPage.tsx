@@ -1,11 +1,12 @@
 import { useState, useCallback, useEffect, useMemo, useRef } from 'react';
+import { ChevronDown, ChevronRight } from 'lucide-react';
 import ConnectionList from './db/ConnectionList';
 import QueryHistory from './db/QueryHistory';
 import ConnectionForm from './db/ConnectionForm';
 import TableTabs from './db/TableTabs';
 import SQLEditor from './db/SQLEditor';
 import { ConnectionTreeView } from './db/ConnectionTreeView';
-import { FilterToolbar } from './db/FilterToolbar';
+import { FilterToolbar, type FilterColumnOption } from './db/FilterToolbar';
 import {
   TableActionPickerModal,
   DDLModal,
@@ -58,6 +59,56 @@ export function DatabaseManagementPage() {
   const [activePanel, setActivePanel] = useState<MainPanel>('results');
   const [treeSearchQuery, setTreeSearchQuery] = useState('');
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [connectionsCollapsed, setConnectionsCollapsed] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    return localStorage.getItem('conx-db-connections-collapsed') === 'true';
+  });
+  const [sidebarWidth, setSidebarWidth] = useState<number>(() => {
+    if (typeof window === 'undefined') return 300;
+    const saved = Number(localStorage.getItem('conx-db-sidebar-width'));
+    return Number.isFinite(saved) && saved >= 240 && saved <= 560 ? saved : 300;
+  });
+  const [isResizingSidebar, setIsResizingSidebar] = useState(false);
+  const sidebarResizeStartXRef = useRef(0);
+  const sidebarResizeStartWidthRef = useRef(300);
+
+  useEffect(() => {
+    if (typeof window !== 'undefined') {
+      localStorage.setItem('conx-db-connections-collapsed', String(connectionsCollapsed));
+    }
+  }, [connectionsCollapsed]);
+
+  useEffect(() => {
+    if (!isResizingSidebar) return;
+
+    const handleMouseMove = (e: MouseEvent) => {
+      const delta = e.clientX - sidebarResizeStartXRef.current;
+      const next = Math.min(560, Math.max(240, sidebarResizeStartWidthRef.current + delta));
+      setSidebarWidth(next);
+    };
+
+    const handleMouseUp = () => {
+      setIsResizingSidebar(false);
+    };
+
+    document.body.style.cursor = 'col-resize';
+    document.body.style.userSelect = 'none';
+    window.addEventListener('mousemove', handleMouseMove);
+    window.addEventListener('mouseup', handleMouseUp);
+
+    return () => {
+      document.body.style.cursor = '';
+      document.body.style.userSelect = '';
+      window.removeEventListener('mousemove', handleMouseMove);
+      window.removeEventListener('mouseup', handleMouseUp);
+    };
+  }, [isResizingSidebar]);
+
+  useEffect(() => {
+    if (!isResizingSidebar && typeof window !== 'undefined') {
+      localStorage.setItem('conx-db-sidebar-width', String(sidebarWidth));
+    }
+  }, [isResizingSidebar, sidebarWidth]);
 
   // Splitter resizer state
   const DEFAULT_EDITOR_HEIGHT = 180;
@@ -134,6 +185,33 @@ export function DatabaseManagementPage() {
       (activeTab.result !== null || activeTab.isLoading || activeTab.error !== null),
     [activePanel, activeTab]
   );
+
+  // Columns for WHERE / ORDER BY autocomplete (merges table schema metadata + result columns)
+  const activeFilterColumns = useMemo<FilterColumnOption[]>(() => {
+    if (!activeTab) return [];
+    const byName = new Map<string, FilterColumnOption>();
+
+    if (activeTab.connId && activeTab.dbName && activeTab.tableName) {
+      const structKey = `${activeTab.connId}.${activeTab.dbName}.${activeTab.tableName}`;
+      const structCols = tableStructure[structKey] || [];
+      for (const col of structCols) {
+        byName.set(col.name, {
+          name: col.name,
+          type: col.type,
+          primaryKey: Boolean(col.isPrimaryKey),
+        });
+      }
+    }
+
+    const resultCols = activeTab.result?.columns || [];
+    for (const colName of resultCols) {
+      if (!byName.has(colName)) {
+        byName.set(colName, { name: colName });
+      }
+    }
+
+    return Array.from(byName.values());
+  }, [activeTab, tableStructure]);
 
   // Modals state
   const [confirmQuery, setConfirmQuery] = useState<{ sql: string; selectedText?: string } | null>(null);
@@ -215,6 +293,22 @@ export function DatabaseManagementPage() {
 
   useEffect(() => {
     fetchConnections();
+    const onReset = () => {
+      setConnections([]);
+      setActiveConnectionId(null);
+      setConnectionDatabases({});
+      setTables({});
+      setTableStructure({});
+      setAccessDenied([]);
+      setTableTabs([]);
+      setActiveTabId(null);
+      setQueryHistory([]);
+      setApiError(null);
+    };
+    window.addEventListener('conx:data-reset', onReset);
+    return () => {
+      window.removeEventListener('conx:data-reset', onReset);
+    };
   }, [fetchConnections]);
 
   // Load schema for a connection
@@ -316,9 +410,8 @@ export function DatabaseManagementPage() {
     }
   }, []);
 
-  // Delete connection handler
+  // Delete connection handler (confirmation is handled by ConnectionList's modal)
   const handleDelete = useCallback(async (id: string) => {
-    if (!confirm('Are you sure you want to delete this connection?')) return;
     try {
       await api.deleteDatabase(id);
       setConnections((prev) => prev.filter((c) => c.id !== id));
@@ -775,15 +868,20 @@ export function DatabaseManagementPage() {
       }
     : undefined;
 
+  const connectedCount = useMemo(
+    () => connections.filter((c) => c.status === 'connected').length,
+    [connections]
+  );
+
   return (
-    <div className="flex flex-col h-full min-h-0 w-full overflow-hidden p-4">
+    <div className="flex flex-col h-full min-h-0 w-full overflow-hidden">
       {/* Header */}
-      <div className="flex items-center justify-between mb-4 flex-shrink-0">
-        <div>
-          <h1 className="text-xl font-bold text-gray-900 dark:text-gray-100">
+      <div className="flex items-center justify-between mb-2.5 flex-shrink-0 gap-3 flex-wrap">
+        <div className="min-w-0">
+          <h1 className="text-lg font-bold text-gray-900 dark:text-gray-100 leading-tight">
             Database Management
           </h1>
-          <p className="text-xs text-gray-500 dark:text-gray-400">
+          <p className="text-[11px] text-gray-500 dark:text-gray-400 truncate">
             Query console, schema explorer, and multi-tab results
           </p>
         </div>
@@ -792,9 +890,9 @@ export function DatabaseManagementPage() {
             setEditConnectionId(null);
             setShowConnectionForm(true);
           }}
-          className="flex items-center gap-2 px-3.5 py-1.5 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-md shadow-sm transition-colors"
+          className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-md shadow-sm transition-colors flex-shrink-0"
         >
-          <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4" />
           </svg>
           Add Connection
@@ -803,7 +901,7 @@ export function DatabaseManagementPage() {
 
       {/* API Error Banner */}
       {apiError && (
-        <div className="mb-4 flex-shrink-0 p-3 bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-md flex items-center justify-between">
+        <div className="mb-2.5 flex-shrink-0 px-3 py-2 bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-md flex items-center justify-between">
           <p className="text-xs text-red-700 dark:text-red-400">{apiError}</p>
           <button
             onClick={() => setApiError(null)}
@@ -817,14 +915,14 @@ export function DatabaseManagementPage() {
         </div>
       )}
 
-      {/* Main Layout: Sidebar + Query Console */}
-      <div className="flex flex-1 gap-4 min-h-0">
+      {/* Main Layout: Sidebar + Resize Handle + Query Console */}
+      <div className="flex flex-1 min-h-0">
         {/* Collapsed Sidebar Toggle */}
         {sidebarCollapsed && (
           <button
             type="button"
             onClick={() => setSidebarCollapsed(false)}
-            className="flex-shrink-0 flex flex-col items-center justify-start pt-3 w-8 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg hover:bg-gray-50 dark:hover:bg-gray-700 transition-colors"
+            className="flex-shrink-0 mr-3 flex flex-col items-center justify-start pt-3 w-8 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg hover:bg-gray-50 dark:hover:bg-gray-700 transition-colors"
             title="Open sidebar"
           >
             <svg className="w-4 h-4 text-gray-500 dark:text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -838,98 +936,165 @@ export function DatabaseManagementPage() {
 
         {/* Left Sidebar */}
         {!sidebarCollapsed && (
-          <aside className="w-[300px] flex-shrink-0 flex flex-col gap-4 min-h-0 overflow-hidden">
-            <div className="flex items-center justify-between flex-shrink-0">
-              <span className="text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wide">
-                Explorer
-              </span>
-              <button
-                type="button"
-                onClick={() => setSidebarCollapsed(true)}
-                className="p-1 rounded hover:bg-gray-200 dark:hover:bg-gray-700 text-gray-500 dark:text-gray-400 transition-colors"
-                title="Close sidebar"
-              >
-                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" />
-                </svg>
-              </button>
-            </div>
+          <>
+            <aside
+              style={{ width: `${sidebarWidth}px` }}
+              className="flex-shrink-0 flex flex-col gap-2 min-h-0 overflow-y-auto pr-0.5"
+            >
+              <div className="flex items-center justify-between flex-shrink-0">
+                <span className="text-[11px] font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wide">
+                  Explorer
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setSidebarCollapsed(true)}
+                  className="p-0.5 rounded hover:bg-gray-200 dark:hover:bg-gray-700 text-gray-500 dark:text-gray-400 transition-colors"
+                  title="Close sidebar"
+                >
+                  <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" />
+                  </svg>
+                </button>
+              </div>
 
-            {/* Connection List */}
-            <div className="bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg p-3 flex-shrink-0 max-h-[220px] overflow-y-auto">
-              <h2 className="text-xs font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400 mb-2">
-                Connections
-              </h2>
-              {isLoadingConnections ? (
-                <div className="flex items-center justify-center py-6 text-xs text-gray-500">
-                  Loading connections...
-                </div>
-              ) : (
-                <ConnectionList
-                  connections={connections}
-                  activeConnectionId={activeConnectionId}
-                  onSelect={(id) => setActiveConnectionId(id)}
-                  onConnect={handleConnect}
-                  onDisconnect={handleDisconnect}
-                  onEdit={handleEdit}
-                  onDelete={handleDelete}
-                />
-              )}
-            </div>
+              {/* Hideable Connection List */}
+              <div className="bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg flex-shrink-0 overflow-hidden">
+                <button
+                  type="button"
+                  onClick={() => setConnectionsCollapsed((prev) => !prev)}
+                  className="w-full flex items-center justify-between gap-2 px-2.5 py-2 text-left hover:bg-gray-50 dark:hover:bg-gray-700/40 transition-colors group"
+                  title={connectionsCollapsed ? 'Show connections' : 'Hide connections to expand explorer'}
+                >
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    {connectionsCollapsed ? (
+                      <ChevronRight className="w-3.5 h-3.5 text-gray-400 group-hover:text-gray-600 dark:group-hover:text-gray-200 flex-shrink-0" />
+                    ) : (
+                      <ChevronDown className="w-3.5 h-3.5 text-gray-400 group-hover:text-gray-600 dark:group-hover:text-gray-200 flex-shrink-0" />
+                    )}
+                    <h2 className="text-[11px] font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400 flex-shrink-0">
+                      Connections
+                    </h2>
+                    {connectionsCollapsed ? (
+                      <span className="inline-flex items-center gap-1 text-[11px] text-gray-600 dark:text-gray-300 truncate ml-0.5">
+                        <span
+                          className={`w-1.5 h-1.5 rounded-full flex-shrink-0 ${
+                            connectedCount > 0 ? 'bg-emerald-500' : 'bg-gray-400 dark:bg-gray-500'
+                          }`}
+                        />
+                        <span className="truncate">
+                          {connectedCount > 0 ? `${connectedCount} connected` : `${connections.length} saved`}
+                        </span>
+                      </span>
+                    ) : (
+                      <span className="text-[10px] font-mono text-gray-400 dark:text-gray-500">
+                        ({connections.length})
+                      </span>
+                    )}
+                  </div>
+                  <span className="text-[10px] font-medium text-gray-400 group-hover:text-gray-600 dark:group-hover:text-gray-300 flex-shrink-0">
+                    {connectionsCollapsed ? 'Show' : 'Hide'}
+                  </span>
+                </button>
 
-            {/* Database Tree View */}
-            <div className="bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg flex-1 min-h-0 flex flex-col overflow-hidden">
-              <div className="p-3 pb-2 flex-shrink-0">
-                <h2 className="text-xs font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400 mb-2">
-                  Database Explorer
-                </h2>
-                {connections.filter((c) => c.status === 'connected').length > 0 && (
-                  <div className="relative">
-                    <input
-                      type="text"
-                      value={treeSearchQuery}
-                      onChange={(e) => setTreeSearchQuery(e.target.value)}
-                      placeholder="Search databases, tables..."
-                      className="w-full pl-2.5 pr-7 py-1.5 text-xs bg-gray-50 dark:bg-gray-700 border border-gray-300 dark:border-gray-600 rounded-md text-gray-900 dark:text-gray-100 placeholder-gray-400 focus:outline-none focus:ring-1 focus:ring-blue-500"
-                    />
-                    {treeSearchQuery && (
-                      <button
-                        type="button"
-                        onClick={() => setTreeSearchQuery('')}
-                        className="absolute right-2 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 text-xs"
-                        title="Clear search"
-                      >
-                        ✕
-                      </button>
+                {!connectionsCollapsed && (
+                  <div className="px-2.5 pb-2.5 max-h-[180px] overflow-y-auto">
+                    {isLoadingConnections ? (
+                      <div className="flex items-center justify-center py-4 text-xs text-gray-500">
+                        Loading connections...
+                      </div>
+                    ) : (
+                      <ConnectionList
+                        connections={connections}
+                        activeConnectionId={activeConnectionId}
+                        onSelect={(id) => setActiveConnectionId(id)}
+                        onConnect={handleConnect}
+                        onDisconnect={handleDisconnect}
+                        onEdit={handleEdit}
+                        onDelete={handleDelete}
+                      />
                     )}
                   </div>
                 )}
               </div>
-              <div className="flex-1 overflow-y-auto px-3 pb-3">
-                {connections.filter((c) => c.status === 'connected').length > 0 ? (
-                  <ConnectionTreeView
-                    connections={connections.filter((c) => c.status === 'connected')}
-                    connectionDatabases={connectionDatabases}
-                    tables={tables}
-                    tableStructure={tableStructure}
-                    accessDenied={accessDenied}
-                    treeLoading={treeLoading}
-                    activeConnectionId={activeConnectionId}
-                    searchQuery={treeSearchQuery}
-                    onExpandConnection={handleExpandConnection}
-                    onExpandDatabase={handleExpandDatabaseForConn}
-                    onExpandTable={handleExpandTableForConn}
-                    onPreviewTable={handlePreviewTable}
-                    onSelectConnection={(connId) => setActiveConnectionId(connId)}
-                  />
-                ) : (
-                  <p className="text-xs text-gray-500 dark:text-gray-400 text-center py-6">
-                    Connect to a database to browse its schema.
-                  </p>
-                )}
+
+              {/* Database Tree View */}
+              <div className="bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg flex-1 min-h-[200px] flex flex-col overflow-hidden">
+                <div className="px-2.5 pt-2.5 pb-2 flex-shrink-0">
+                  <h2 className="text-[11px] font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400 mb-2">
+                    Database Explorer
+                  </h2>
+                  {connectedCount > 0 && (
+                    <div className="relative">
+                      <input
+                        type="text"
+                        value={treeSearchQuery}
+                        onChange={(e) => setTreeSearchQuery(e.target.value)}
+                        placeholder="Search databases, tables..."
+                        className="w-full pl-2.5 pr-7 py-1 text-xs bg-gray-50 dark:bg-gray-700 border border-gray-300 dark:border-gray-600 rounded-md text-gray-900 dark:text-gray-100 placeholder-gray-400 focus:outline-none focus:ring-1 focus:ring-blue-500"
+                      />
+                      {treeSearchQuery && (
+                        <button
+                          type="button"
+                          onClick={() => setTreeSearchQuery('')}
+                          className="absolute right-2 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 text-xs"
+                          title="Clear search"
+                        >
+                          ✕
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+                <div className="flex-1 overflow-y-auto px-2.5 pb-2.5 min-h-0">
+                  {connectedCount > 0 ? (
+                    <ConnectionTreeView
+                      connections={connections.filter((c) => c.status === 'connected')}
+                      connectionDatabases={connectionDatabases}
+                      tables={tables}
+                      tableStructure={tableStructure}
+                      accessDenied={accessDenied}
+                      treeLoading={treeLoading}
+                      activeConnectionId={activeConnectionId}
+                      searchQuery={treeSearchQuery}
+                      onExpandConnection={handleExpandConnection}
+                      onExpandDatabase={handleExpandDatabaseForConn}
+                      onExpandTable={handleExpandTableForConn}
+                      onPreviewTable={handlePreviewTable}
+                      onSelectConnection={(connId) => setActiveConnectionId(connId)}
+                    />
+                  ) : (
+                    <p className="text-xs text-gray-500 dark:text-gray-400 text-center py-6">
+                      Connect to a database to browse its schema.
+                    </p>
+                  )}
+                </div>
               </div>
+            </aside>
+
+            {/* Draggable Sidebar Resize Handle */}
+            <div
+              role="separator"
+              aria-orientation="vertical"
+              aria-label="Resize database explorer sidebar"
+              title="Drag to resize explorer width (double-click to reset)"
+              onMouseDown={(e) => {
+                e.preventDefault();
+                sidebarResizeStartXRef.current = e.clientX;
+                sidebarResizeStartWidthRef.current = sidebarWidth;
+                setIsResizingSidebar(true);
+              }}
+              onDoubleClick={() => setSidebarWidth(300)}
+              className="w-3 flex-shrink-0 cursor-col-resize flex items-center justify-center group select-none"
+            >
+              <div
+                className={`w-0.5 h-12 rounded-full transition-colors ${
+                  isResizingSidebar
+                    ? 'bg-blue-500 h-full'
+                    : 'bg-transparent group-hover:bg-blue-400/70 dark:group-hover:bg-blue-500/70'
+                }`}
+              />
             </div>
-          </aside>
+          </>
         )}
 
         {/* Main Content: SQL Editor + Results */}
@@ -998,6 +1163,7 @@ export function DatabaseManagementPage() {
               isLoading={Boolean(activeTab?.isLoading)}
               whereInput={whereInput}
               orderByInput={orderByInput}
+              columns={activeFilterColumns}
               onRefresh={() => activeTab && handleRefreshTab(activeTab)}
               onWhereChange={handleWhereChange}
               onOrderByChange={handleOrderByChange}

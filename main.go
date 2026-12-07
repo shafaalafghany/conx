@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"embed"
 
 	"github.com/wailsapp/wails/v2"
@@ -12,6 +13,9 @@ import (
 
 //go:embed all:frontend/dist
 var assets embed.FS
+
+//go:embed build/appicon.png
+var appIcon []byte
 
 func main() {
 	app := NewApp()
@@ -32,6 +36,9 @@ func main() {
 			Assets: assets,
 		},
 		OnStartup:  app.startup,
+		OnDomReady: func(ctx context.Context) {
+			app.applyWindowIcon()
+		},
 		OnShutdown: app.shutdown,
 		Bind: []interface{}{
 			app,
@@ -41,6 +48,11 @@ func main() {
 			Appearance:           mac.NSAppearanceNameDarkAqua,
 			WebviewIsTransparent: true,
 			WindowIsTranslucent:  false,
+			About: &mac.AboutInfo{
+				Title:   "Conx",
+				Message: "High-Performance Systems & Database Workstation",
+				Icon:    appIcon,
+			},
 		},
 		Windows: &windows.Options{
 			WebviewIsTransparent: false,

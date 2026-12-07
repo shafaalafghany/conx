@@ -1,20 +1,51 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, lazy, Suspense } from 'react';
 import { WindowTopBar } from './components/layout/WindowTopBar';
 import { Sidebar } from './components/layout/Sidebar';
 import { Header } from './components/layout/Header';
 import { VMGrid } from './components/vm/VMGrid';
 import { AddVMModal } from './components/vm/AddVMModal';
 import { EditVMModal } from './components/vm/EditVMModal';
-import { TerminalTabs } from './components/terminal/TerminalTabs';
-import { VaultView } from './components/vault/VaultView';
-import { QueryConsole } from './components/QueryConsole';
-import { RedisManagementPage } from './components/RedisManagementPage';
+import { ConfirmDialog } from './components/common/ConfirmDialog';
 import { api } from './api/client';
 import type { VM, ActiveSession, AddVMFormData, NavigationTab } from './types';
 
+// Lazy-load heavy views so startup only parses/mounts the initial VMs screen
+const TerminalTabs = lazy(() =>
+  import('./components/terminal/TerminalTabs').then((m) => ({ default: m.TerminalTabs }))
+);
+const QueryConsole = lazy(() =>
+  import('./components/QueryConsole').then((m) => ({ default: m.QueryConsole }))
+);
+const RedisManagementPage = lazy(() =>
+  import('./components/RedisManagementPage').then((m) => ({ default: m.RedisManagementPage }))
+);
+const VaultView = lazy(() =>
+  import('./components/vault/VaultView').then((m) => ({ default: m.VaultView }))
+);
+
+function TabLoadingFallback() {
+  return (
+    <div className="flex-1 flex items-center justify-center h-full text-xs text-gray-500 dark:text-gray-400">
+      Loading workspace...
+    </div>
+  );
+}
+
 export default function App() {
   const [activeTab, setActiveTab] = useState<NavigationTab>('vms');
+  const [visitedTabs, setVisitedTabs] = useState<Record<NavigationTab, boolean>>({
+    vms: true,
+    terminal: false,
+    database: false,
+    redis: false,
+    vault: false,
+  });
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+
+  const handleSelectTab = useCallback((tab: NavigationTab) => {
+    setActiveTab(tab);
+    setVisitedTabs((prev) => (prev[tab] ? prev : { ...prev, [tab]: true }));
+  }, []);
 
   // VM state
   const [vms, setVms] = useState<VM[]>([]);
@@ -22,6 +53,9 @@ export default function App() {
   const [isProbing, setIsProbing] = useState(false);
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [editVm, setEditVm] = useState<VM | null>(null);
+  const [deleteVmTarget, setDeleteVmTarget] = useState<VM | null>(null);
+  const [isDeletingVm, setIsDeletingVm] = useState(false);
+  const [deleteVmError, setDeleteVmError] = useState<string | null>(null);
 
   // Active terminal sessions
   const [sessions, setSessions] = useState<ActiveSession[]>([]);
@@ -56,7 +90,18 @@ export default function App() {
       });
     }
 
+    const handleDataReset = () => {
+      setVms([]);
+      setSessions([]);
+      setActiveSessionID(null);
+      setEditVm(null);
+      setDeleteVmTarget(null);
+      loadVMs();
+    };
+    window.addEventListener('conx:data-reset', handleDataReset);
+
     return () => {
+      window.removeEventListener('conx:data-reset', handleDataReset);
       if (wailsRuntime && wailsRuntime.EventsOff) {
         wailsRuntime.EventsOff('vm:health:update');
       }
@@ -136,19 +181,31 @@ export default function App() {
     await loadVMs();
   };
 
-  const handleDeleteVM = async (id: string) => {
-    if (!confirm('Are you sure you want to delete this VM?')) return;
+  const handleRequestDeleteVM = (id: string) => {
+    const target = vms.find((vm) => vm.id === id) || null;
+    if (!target) return;
+    setDeleteVmError(null);
+    setDeleteVmTarget(target);
+  };
+
+  const handleConfirmDeleteVM = async () => {
+    if (!deleteVmTarget) return;
+    setIsDeletingVm(true);
+    setDeleteVmError(null);
     try {
-      await api.deleteVM(id);
-      setSessions((prev) => prev.filter((s) => s.vmID !== id));
+      await api.deleteVM(deleteVmTarget.id);
+      setSessions((prev) => prev.filter((s) => s.vmID !== deleteVmTarget.id));
+      setDeleteVmTarget(null);
       await loadVMs();
-    } catch (err) {
-      alert('Delete failed: ' + err);
+    } catch (err: any) {
+      setDeleteVmError(err?.message || String(err) || 'Failed to delete VM');
+    } finally {
+      setIsDeletingVm(false);
     }
   };
 
   const handleConnectSSH = (vm: VM) => {
-    setActiveTab('terminal');
+    handleSelectTab('terminal');
 
     const existing = sessions.find((s) => s.vmID === vm.id);
     if (existing) {
@@ -191,7 +248,7 @@ export default function App() {
         {/* Sidebar Navigation */}
         <Sidebar
           activeTab={activeTab}
-          onSelectTab={setActiveTab}
+          onSelectTab={handleSelectTab}
           sidebarCollapsed={sidebarCollapsed}
           onToggleCollapse={() => setSidebarCollapsed(!sidebarCollapsed)}
           vmCount={vms.length}
@@ -205,10 +262,12 @@ export default function App() {
 
         {/* Tab Body */}
         <main
-          className={`flex-1 p-4 md:p-6 ${
-            activeTab === 'terminal' || activeTab === 'database' || activeTab === 'redis'
-              ? 'overflow-hidden flex flex-col min-h-0'
-              : 'overflow-auto'
+          className={`flex-1 ${
+            activeTab === 'redis' || activeTab === 'database'
+              ? 'p-3 overflow-hidden flex flex-col min-h-0'
+              : activeTab === 'terminal'
+              ? 'p-4 md:p-6 overflow-hidden flex flex-col min-h-0'
+              : 'p-4 md:p-6 overflow-auto'
           }`}
         >
           {activeTab === 'vms' && (
@@ -220,32 +279,48 @@ export default function App() {
               onOpenAddModal={() => setIsAddModalOpen(true)}
               onConnect={handleConnectSSH}
               onEdit={setEditVm}
-              onDelete={handleDeleteVM}
+              onDelete={handleRequestDeleteVM}
             />
           )}
 
-          {/* Terminal Tabs (kept mounted so SSH sessions & shell state persist across page switches) */}
-          <div className={activeTab === 'terminal' ? 'flex-1 flex flex-col min-h-0 h-full' : 'hidden'}>
-            <TerminalTabs
-              sessions={sessions}
-              activeSessionID={activeTab === 'terminal' ? activeSessionID : null}
-              onSelectSession={setActiveSessionID}
-              onCloseSession={handleCloseSession}
-              onNavigateToVMs={() => setActiveTab('vms')}
-            />
-          </div>
+          {/* Terminal Tabs (lazy-mounted on first visit, then kept mounted so SSH sessions persist) */}
+          {visitedTabs.terminal && (
+            <div className={activeTab === 'terminal' ? 'flex-1 flex flex-col min-h-0 h-full' : 'hidden'}>
+              <Suspense fallback={<TabLoadingFallback />}>
+                <TerminalTabs
+                  sessions={sessions}
+                  activeSessionID={activeTab === 'terminal' ? activeSessionID : null}
+                  onSelectSession={setActiveSessionID}
+                  onCloseSession={handleCloseSession}
+                  onNavigateToVMs={() => handleSelectTab('vms')}
+                />
+              </Suspense>
+            </div>
+          )}
 
-          {/* Database Management Page (kept mounted so open tables, query results, and edits persist) */}
-          <div className={activeTab === 'database' ? 'h-full flex flex-col min-h-0' : 'hidden'}>
-            <QueryConsole />
-          </div>
+          {/* Database Management Page (lazy-mounted on first visit, then kept mounted so open tabs & results persist) */}
+          {visitedTabs.database && (
+            <div className={activeTab === 'database' ? 'h-full flex flex-col min-h-0' : 'hidden'}>
+              <Suspense fallback={<TabLoadingFallback />}>
+                <QueryConsole />
+              </Suspense>
+            </div>
+          )}
 
-          {/* Redis Management Page (kept mounted so keys, search, and active redis tabs persist) */}
-          <div className={activeTab === 'redis' ? 'h-full flex flex-col min-h-0' : 'hidden'}>
-            <RedisManagementPage />
-          </div>
+          {/* Redis Management Page (lazy-mounted on first visit, then kept mounted so keys & open tabs persist) */}
+          {visitedTabs.redis && (
+            <div className={activeTab === 'redis' ? 'h-full flex flex-col min-h-0' : 'hidden'}>
+              <Suspense fallback={<TabLoadingFallback />}>
+                <RedisManagementPage />
+              </Suspense>
+            </div>
+          )}
 
-          {activeTab === 'vault' && <VaultView />}
+          {activeTab === 'vault' && (
+            <Suspense fallback={<TabLoadingFallback />}>
+              <VaultView />
+            </Suspense>
+          )}
         </main>
       </div>
     </div>
@@ -265,6 +340,31 @@ export default function App() {
           onSubmit={handleEditSubmit}
         />
       )}
+      {/* Delete VM Confirmation Modal */}
+      <ConfirmDialog
+        isOpen={Boolean(deleteVmTarget)}
+        title="Delete Virtual Machine"
+        message={
+          <>
+            Are you sure you want to delete{' '}
+            <span className="font-semibold text-gray-900 dark:text-gray-100">
+              {deleteVmTarget?.name}
+            </span>
+            {deleteVmTarget?.host ? ` (${deleteVmTarget.host})` : ''}? This will remove the VM
+            profile, stored credentials, and close any active SSH sessions for it. This action
+            cannot be undone.
+          </>
+        }
+        confirmLabel="Delete"
+        variant="danger"
+        isBusy={isDeletingVm}
+        error={deleteVmError}
+        onConfirm={handleConfirmDeleteVM}
+        onCancel={() => {
+          setDeleteVmTarget(null);
+          setDeleteVmError(null);
+        }}
+      />
     </div>
   );
 }

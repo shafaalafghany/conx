@@ -110,3 +110,14 @@ func (a *App) GetSystemInfo() SystemInfo {
 func (a *App) Ping() string {
 	return "pong"
 }
+
+// ResetAllData closes active SSH sessions and wipes all stored connections, credentials, and history.
+func (a *App) ResetAllData() error {
+	if a.storage == nil {
+		return fmt.Errorf("storage not initialized")
+	}
+	if a.sshManager != nil {
+		a.sshManager.CloseAll()
+	}
+	return a.storage.ResetAllData()
+}

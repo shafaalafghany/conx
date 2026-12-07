@@ -59,6 +59,7 @@ func main() {
 	mux.HandleFunc("/api/databases/query", srv.handleDatabaseQuery)
 	mux.HandleFunc("/api/redis", srv.handleRedisConnections)
 	mux.HandleFunc("/api/redis/", srv.handleRedisSubroutes)
+	mux.HandleFunc("/api/settings/reset", srv.handleSettingsReset)
 
 	// WebSocket Terminal Bridge
 	mux.HandleFunc("/ws/ssh", srv.handleSSHWebSocket)

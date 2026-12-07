@@ -31,7 +31,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
       <div className="h-12 flex items-center px-4 border-b border-gray-200 dark:border-gray-700 flex-shrink-0 select-none">
         {!sidebarCollapsed ? (
           <div className="flex items-center gap-2.5">
-            <span className="w-2.5 h-2.5 rounded-full bg-blue-600 animate-pulse flex-shrink-0" />
+            <img
+              src="/logo.png"
+              alt="conx logo"
+              className="w-7 h-7 rounded-md flex-shrink-0 shadow-xs"
+            />
             <h1 className="text-xl font-black text-gray-900 dark:text-gray-100 tracking-tight font-mono">
               conx
             </h1>
@@ -42,7 +46,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
             className="w-full flex justify-center py-1 hover:opacity-80 transition-opacity"
             title="Expand sidebar"
           >
-            <span className="w-2.5 h-2.5 rounded-full bg-blue-600 animate-pulse flex-shrink-0" />
+            <img
+              src="/logo.png"
+              alt="conx logo"
+              className="w-7 h-7 rounded-md flex-shrink-0 shadow-xs"
+            />
           </button>
         )}
       </div>
