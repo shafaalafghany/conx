@@ -333,12 +333,12 @@ export default function SQLEditor({
       {/* CodeMirror Editor Container */}
       <div
         ref={editorRef}
-        className="flex-1 min-h-[60px] overflow-auto"
+        className="flex-1 min-h-[42px] overflow-auto"
         data-testid="sql-editor-codemirror"
       />
 
       {/* Toolbar */}
-      <div className="flex items-center justify-between px-3 py-2 bg-gray-50 dark:bg-gray-800/80 border-t border-gray-200 dark:border-gray-700">
+      <div className="flex-shrink-0 flex items-center justify-between px-3 py-1.5 bg-gray-50 dark:bg-gray-800/80 border-t border-gray-200 dark:border-gray-700">
         <div className="flex items-center gap-2">
           <span className="text-xs text-gray-500 dark:text-gray-400 font-medium">
             <kbd className="px-1.5 py-0.5 text-[10px] font-semibold bg-gray-200 dark:bg-gray-700 text-gray-700 dark:text-gray-200 rounded border border-gray-300 dark:border-gray-600">

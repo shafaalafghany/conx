@@ -1,4 +1,5 @@
 import React, { useState, useRef, useEffect, useMemo, useCallback } from 'react';
+import { CornerDownLeft, X } from 'lucide-react';
 
 export interface FilterColumnOption {
   name: string;
@@ -77,18 +78,21 @@ function getTokenAtCursor(value: string, cursor: number) {
 function rankColumns(columns: FilterColumnOption[], query: string): SuggestionItem[] {
   const q = query.toLowerCase();
   const prefixMatches: FilterColumnOption[] = [];
+  const wordBoundaryMatches: FilterColumnOption[] = [];
   const containsMatches: FilterColumnOption[] = [];
 
   for (const col of columns) {
     const lower = col.name.toLowerCase();
     if (!q || lower.startsWith(q)) {
       prefixMatches.push(col);
+    } else if (lower.includes(`_${q}`) || lower.includes(`.${q}`)) {
+      wordBoundaryMatches.push(col);
     } else if (lower.includes(q)) {
       containsMatches.push(col);
     }
   }
 
-  return [...prefixMatches, ...containsMatches].map((col) => ({
+  return [...prefixMatches, ...wordBoundaryMatches, ...containsMatches].map((col) => ({
     value: col.name,
     insertText: col.name,
     kind: 'column',
@@ -370,12 +374,29 @@ const AutocompleteSQLInput: React.FC<AutocompleteSQLInputProps> = ({
             onApplyFilter();
           }
         }}
-        className={`w-full ${inputPaddingLeftClass} pr-3 py-1.5 text-xs font-mono rounded-md border transition-colors focus:outline-none ${
+        className={`w-full ${inputPaddingLeftClass} pr-7 py-1.5 text-xs font-mono rounded-md border transition-colors focus:outline-none ${
           !disabled
             ? `bg-gray-50 dark:bg-gray-900 border-gray-300 dark:border-gray-600 text-gray-900 dark:text-gray-100 placeholder-gray-400 dark:placeholder-gray-500 ${focusRingClass}`
             : 'bg-gray-100/50 dark:bg-gray-900/30 border-gray-200 dark:border-gray-700 text-gray-400 dark:text-gray-500 placeholder-gray-400/60 cursor-not-allowed opacity-60'
         }`}
       />
+
+      {!disabled && value && (
+        <button
+          type="button"
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => {
+            onChange('');
+            setCursorPos(0);
+            inputRef.current?.focus();
+          }}
+          title={`Clear ${badgeText}`}
+          aria-label={`Clear ${badgeText}`}
+          className="absolute right-2 top-1/2 -translate-y-1/2 p-0.5 rounded text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 hover:bg-gray-200/70 dark:hover:bg-gray-700/70 transition-colors"
+        >
+          <X className="w-3 h-3" />
+        </button>
+      )}
 
       {showDropdown && (
         <div className="absolute left-0 right-0 top-full mt-1 z-40 rounded-md border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 shadow-lg overflow-hidden">
@@ -504,7 +525,7 @@ export const FilterToolbar: React.FC<FilterToolbarProps> = ({
               : 'text-gray-400 dark:text-gray-500 bg-gray-200/50 dark:bg-gray-700/50'
           }
           focusRingClass="focus:ring-1 focus:ring-blue-500 focus:border-blue-500"
-          inputPaddingLeftClass="pl-16"
+          inputPaddingLeftClass="pl-[66px]"
           testId="filter-toolbar-where-input"
           columns={columns}
           onChange={onWhereChange}
@@ -526,7 +547,7 @@ export const FilterToolbar: React.FC<FilterToolbarProps> = ({
               : 'text-gray-400 dark:text-gray-500 bg-gray-200/50 dark:bg-gray-700/50'
           }
           focusRingClass="focus:ring-1 focus:ring-purple-500 focus:border-purple-500"
-          inputPaddingLeftClass="pl-20"
+          inputPaddingLeftClass="pl-[84px]"
           testId="filter-toolbar-order-input"
           columns={columns}
           onChange={onOrderByChange}
@@ -534,22 +555,24 @@ export const FilterToolbar: React.FC<FilterToolbarProps> = ({
         />
       </div>
 
-      {/* Clear filters button */}
-      {hasActiveResult && (whereInput || orderByInput) && (
-        <button
-          type="button"
-          onClick={onClearFilters}
-          title="Clear WHERE and ORDER BY clauses"
-          data-testid="filter-toolbar-clear-btn"
-          className="p-1.5 text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 rounded-md hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors flex-shrink-0"
-        >
-          <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
-          </svg>
-        </button>
-      )}
+      {/* Dedicated Clear Filters Button (always mounted to prevent layout shift when typing) */}
+      <button
+        type="button"
+        onClick={onClearFilters}
+        disabled={!hasActiveResult || (!whereInput && !orderByInput) || isLoading}
+        title="Clear WHERE and ORDER BY clauses"
+        data-testid="filter-toolbar-clear-btn"
+        className={`flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-md border transition-all flex-shrink-0 ${
+          hasActiveResult && (whereInput || orderByInput) && !isLoading
+            ? 'text-gray-700 dark:text-gray-200 bg-gray-100 dark:bg-gray-700 border-gray-300 dark:border-gray-600 hover:bg-gray-200 dark:hover:bg-gray-600 active:scale-95'
+            : 'text-gray-400 dark:text-gray-500 bg-gray-100/50 dark:bg-gray-700/40 border-gray-200/80 dark:border-gray-700 cursor-not-allowed opacity-55'
+        }`}
+      >
+        <X className="w-3.5 h-3.5" />
+        <span>Clear</span>
+      </button>
 
-      {/* Apply Filter Button */}
+      {/* Apply Filter Button (Enter icon) */}
       <button
         type="button"
         onClick={onApplyFilter}
@@ -562,14 +585,7 @@ export const FilterToolbar: React.FC<FilterToolbarProps> = ({
             : 'text-gray-400 dark:text-gray-500 bg-gray-200 dark:bg-gray-700 cursor-not-allowed opacity-60'
         }`}
       >
-        <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-          <path
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            strokeWidth={2}
-            d="M3 4a1 1 0 011-1h16a1 1 0 011 1v2.586a1 1 0 01-.293.707l-6.414 6.414a1 1 0 00-.293.707V17l-4 4v-6.586a1 1 0 00-.293-.707L3.293 7.293A1 1 0 013 6.586V4z"
-          />
-        </svg>
+        <CornerDownLeft className="w-3.5 h-3.5" />
         <span>Filter</span>
       </button>
     </div>

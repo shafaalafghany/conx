@@ -12,11 +12,15 @@ import (
 // EncryptFunc encrypts a plaintext credential into an encrypted token.
 type EncryptFunc func(plaintext string) (string, error)
 
-// SettingsExportOptions controls which sections to include when exporting settings.
+// SettingsExportOptions controls which sections and specific item IDs to include when exporting settings.
+// When an ID slice is empty/omitted and its Include* flag is true, all items in that category are exported.
 type SettingsExportOptions struct {
-	IncludeVMs       bool `json:"includeVMs"`
-	IncludeDatabases bool `json:"includeDatabases"`
-	IncludeRedis     bool `json:"includeRedis"`
+	IncludeVMs       bool     `json:"includeVMs"`
+	IncludeDatabases bool     `json:"includeDatabases"`
+	IncludeRedis     bool     `json:"includeRedis"`
+	VMIDs            []string `json:"vmIds,omitempty"`
+	DatabaseIDs      []string `json:"databaseIds,omitempty"`
+	RedisIDs         []string `json:"redisIds,omitempty"`
 }
 
 // DefaultExportOptions returns options with all categories enabled.
@@ -28,12 +32,16 @@ func DefaultExportOptions() SettingsExportOptions {
 	}
 }
 
-// SettingsImportOptions controls which sections to import and whether to replace existing entries.
+// SettingsImportOptions controls which sections and specific item IDs to import, and merge vs replace mode.
+// When an ID slice is empty/omitted and its Include* flag is true, all items in that category are imported.
 type SettingsImportOptions struct {
-	IncludeVMs       bool `json:"includeVMs"`
-	IncludeDatabases bool `json:"includeDatabases"`
-	IncludeRedis     bool `json:"includeRedis"`
-	ReplaceExisting  bool `json:"replaceExisting"`
+	IncludeVMs       bool     `json:"includeVMs"`
+	IncludeDatabases bool     `json:"includeDatabases"`
+	IncludeRedis     bool     `json:"includeRedis"`
+	ReplaceExisting  bool     `json:"replaceExisting"`
+	VMIDs            []string `json:"vmIds,omitempty"`
+	DatabaseIDs      []string `json:"databaseIds,omitempty"`
+	RedisIDs         []string `json:"redisIds,omitempty"`
 }
 
 // DefaultImportOptions returns import options with all categories enabled in merge mode.
@@ -103,6 +111,35 @@ type SettingsImportResult struct {
 	RedisImported     int `json:"redisImported"`
 }
 
+func buildIDSet(ids []string) map[string]struct{} {
+	if len(ids) == 0 {
+		return nil
+	}
+	set := make(map[string]struct{}, len(ids))
+	for _, id := range ids {
+		trimmed := strings.TrimSpace(id)
+		if trimmed != "" {
+			set[trimmed] = struct{}{}
+		}
+	}
+	if len(set) == 0 {
+		return nil
+	}
+	return set
+}
+
+func matchesSelectedKey(selected map[string]struct{}, id string, idx int) bool {
+	if selected == nil {
+		return true
+	}
+	key := strings.TrimSpace(id)
+	if key == "" {
+		key = fmt.Sprintf("idx:%d", idx)
+	}
+	_, ok := selected[key]
+	return ok
+}
+
 // ExportSettings collects VM, Database, and Redis settings from storage based on options.
 func (s *Storage) ExportSettings(opts SettingsExportOptions) (*SettingsBundle, error) {
 	bundle := &SettingsBundle{
@@ -118,7 +155,11 @@ func (s *Storage) ExportSettings(opts SettingsExportOptions) (*SettingsBundle, e
 		if err != nil {
 			return nil, fmt.Errorf("failed to export VMs: %w", err)
 		}
-		for _, v := range vms {
+		vmFilter := buildIDSet(opts.VMIDs)
+		for idx, v := range vms {
+			if !matchesSelectedKey(vmFilter, v.ID, idx) {
+				continue
+			}
 			bundle.VMs = append(bundle.VMs, VMSettingItem{
 				ID:                v.ID,
 				Name:              v.Name,
@@ -137,7 +178,11 @@ func (s *Storage) ExportSettings(opts SettingsExportOptions) (*SettingsBundle, e
 		if err != nil {
 			return nil, fmt.Errorf("failed to export databases: %w", err)
 		}
-		for _, d := range dbs {
+		dbFilter := buildIDSet(opts.DatabaseIDs)
+		for idx, d := range dbs {
+			if !matchesSelectedKey(dbFilter, d.ID, idx) {
+				continue
+			}
 			bundle.Databases = append(bundle.Databases, DatabaseSettingItem{
 				ID:                d.ID,
 				Name:              d.Name,
@@ -157,7 +202,11 @@ func (s *Storage) ExportSettings(opts SettingsExportOptions) (*SettingsBundle, e
 		if err != nil {
 			return nil, fmt.Errorf("failed to export redis connections: %w", err)
 		}
-		for _, r := range redisConns {
+		redisFilter := buildIDSet(opts.RedisIDs)
+		for idx, r := range redisConns {
+			if !matchesSelectedKey(redisFilter, r.ID, idx) {
+				continue
+			}
 			bundle.Redis = append(bundle.Redis, RedisSettingItem{
 				ID:                r.ID,
 				Name:              r.Name,
@@ -207,7 +256,14 @@ func (s *Storage) ImportSettings(bundle SettingsBundle, opts SettingsImportOptio
 	res := &SettingsImportResult{}
 
 	if opts.IncludeVMs {
-		count, err := s.importVMs(bundle.VMs, opts.ReplaceExisting, encrypt)
+		vmFilter := buildIDSet(opts.VMIDs)
+		filteredVMs := make([]VMSettingItem, 0, len(bundle.VMs))
+		for idx, item := range bundle.VMs {
+			if matchesSelectedKey(vmFilter, item.ID, idx) {
+				filteredVMs = append(filteredVMs, item)
+			}
+		}
+		count, err := s.importVMs(filteredVMs, opts.ReplaceExisting, encrypt)
 		if err != nil {
 			return nil, err
 		}
@@ -215,7 +271,14 @@ func (s *Storage) ImportSettings(bundle SettingsBundle, opts SettingsImportOptio
 	}
 
 	if opts.IncludeDatabases {
-		count, err := s.importDatabases(bundle.Databases, opts.ReplaceExisting, encrypt)
+		dbFilter := buildIDSet(opts.DatabaseIDs)
+		filteredDBs := make([]DatabaseSettingItem, 0, len(bundle.Databases))
+		for idx, item := range bundle.Databases {
+			if matchesSelectedKey(dbFilter, item.ID, idx) {
+				filteredDBs = append(filteredDBs, item)
+			}
+		}
+		count, err := s.importDatabases(filteredDBs, opts.ReplaceExisting, encrypt)
 		if err != nil {
 			return nil, err
 		}
@@ -223,7 +286,14 @@ func (s *Storage) ImportSettings(bundle SettingsBundle, opts SettingsImportOptio
 	}
 
 	if opts.IncludeRedis {
-		count, err := s.importRedis(bundle.Redis, opts.ReplaceExisting, encrypt)
+		redisFilter := buildIDSet(opts.RedisIDs)
+		filteredRedis := make([]RedisSettingItem, 0, len(bundle.Redis))
+		for idx, item := range bundle.Redis {
+			if matchesSelectedKey(redisFilter, item.ID, idx) {
+				filteredRedis = append(filteredRedis, item)
+			}
+		}
+		count, err := s.importRedis(filteredRedis, opts.ReplaceExisting, encrypt)
 		if err != nil {
 			return nil, err
 		}
