@@ -112,15 +112,15 @@ export function DatabaseManagementPage() {
 
   // Splitter resizer state
   const DEFAULT_EDITOR_HEIGHT = 180;
-  const MIN_EDITOR_HEIGHT = 90;
+  const MIN_EDITOR_HEIGHT = 104;
 
   const [editorHeight, setEditorHeight] = useState<number>(() => {
     if (typeof window !== 'undefined') {
       const saved = localStorage.getItem('conx-db-editor-height');
       if (saved) {
         const parsed = parseInt(saved, 10);
-        if (!isNaN(parsed) && parsed >= MIN_EDITOR_HEIGHT) {
-          return parsed;
+        if (!isNaN(parsed)) {
+          return Math.max(MIN_EDITOR_HEIGHT, parsed);
         }
       }
     }

@@ -1,62 +1,283 @@
-import React, { useState, useRef } from 'react';
-import { Download, Upload, Copy, Check, FileJson, AlertCircle, CheckCircle2, X } from 'lucide-react';
+import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
+import { Download, Upload, Copy, Check, FileJson, AlertCircle, CheckCircle2, X, RefreshCw } from 'lucide-react';
 import { api } from '../../api/client';
+import { ConfirmDialog } from '../common/ConfirmDialog';
+import {
+  SettingsItemPicker,
+  type SettingsCategoryGroup,
+  type SettingsCategoryKey,
+  type SelectableSettingsItem,
+} from './SettingsItemPicker';
 import type { SettingsExportOptions, SettingsImportOptions, SettingsImportResult } from '../../types';
 
 interface SettingsBackupPanelProps {
   onImported?: (result: SettingsImportResult) => void;
 }
 
+type SelectionMap = Record<SettingsCategoryKey, Set<string>>;
+
+const emptySelection = (): SelectionMap => ({
+  vms: new Set<string>(),
+  databases: new Set<string>(),
+  redis: new Set<string>(),
+});
+
+function stableItemKey(rawId: unknown, idx: number): string {
+  const trimmed = typeof rawId === 'string' ? rawId.trim() : '';
+  return trimmed || `idx:${idx}`;
+}
+
+function toVMItem(v: any, idx: number): SelectableSettingsItem {
+  const id = stableItemKey(v.id, idx);
+  const host = v.host || '';
+  const port = v.port || 22;
+  const user = v.username ? `${v.username}@` : '';
+  const title = v.name || `${host}:${port}`;
+  const subtitle = `${user}${host}:${port}`;
+  const badge = v.tags ? String(v.tags).split(',')[0].trim() : undefined;
+  return {
+    id,
+    title,
+    subtitle,
+    badge: badge || undefined,
+    searchText: `${title} ${host} ${v.username || ''} ${v.tags || ''}`.toLowerCase(),
+  };
+}
+
+function toDatabaseItem(d: any, idx: number): SelectableSettingsItem {
+  const id = stableItemKey(d.id, idx);
+  const dbType = d.type || d.dbType || 'db';
+  const host = d.host || '';
+  const port = d.port || '';
+  const title = d.name || d.label || (port ? `${host}:${port}` : host);
+  const dbSuffix = d.databaseName ? ` / ${d.databaseName}` : '';
+  const subtitle =
+    String(dbType).toLowerCase().includes('sqlite')
+      ? host
+      : `${host}${port ? `:${port}` : ''}${dbSuffix}`;
+  return {
+    id,
+    title,
+    subtitle,
+    badge: String(dbType),
+    searchText: `${title} ${dbType} ${host} ${d.databaseName || ''} ${d.username || ''}`.toLowerCase(),
+  };
+}
+
+function toRedisItem(r: any, idx: number): SelectableSettingsItem {
+  const id = stableItemKey(r.id, idx);
+  const host = r.host || '';
+  const port = r.port || 6379;
+  const title = r.name || `${host}:${port}`;
+  const subtitle = `${host}:${port}`;
+  const badge = `DB ${r.defaultDb ?? 0}${r.useTls ? ' · TLS' : ''}`;
+  return {
+    id,
+    title,
+    subtitle,
+    badge,
+    searchText: `${title} ${host} ${port} db${r.defaultDb ?? 0}`.toLowerCase(),
+  };
+}
+
+function selectionFromGroups(groups: SettingsCategoryGroup[]): SelectionMap {
+  const map = emptySelection();
+  for (const g of groups) {
+    map[g.key] = new Set(g.items.map((it) => it.id));
+  }
+  return map;
+}
+
 export const SettingsBackupPanel: React.FC<SettingsBackupPanelProps> = ({ onImported }) => {
-  // Export state
-  const [exportOpts, setExportOpts] = useState<SettingsExportOptions>({
-    includeVMs: true,
-    includeDatabases: true,
-    includeRedis: true,
-  });
+  // --- Export state ---
+  const [exportGroups, setExportGroups] = useState<SettingsCategoryGroup[]>([
+    { key: 'vms', label: 'Virtual Machines (SSH)', items: [] },
+    { key: 'databases', label: 'Database Connections', items: [] },
+    { key: 'redis', label: 'Redis Connections', items: [] },
+  ]);
+  const [exportSelected, setExportSelected] = useState<SelectionMap>(emptySelection);
+  const [isLoadingExportItems, setIsLoadingExportItems] = useState(true);
   const [isExporting, setIsExporting] = useState(false);
   const [exportedJsonPreview, setExportedJsonPreview] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const [exportStatus, setExportStatus] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
 
-  // Import state
-  const [importOpts, setImportOpts] = useState<SettingsImportOptions>({
-    includeVMs: true,
-    includeDatabases: true,
-    includeRedis: true,
-    replaceExisting: false,
-  });
+  // --- Import state ---
   const [importJsonText, setImportJsonText] = useState('');
   const [selectedFileName, setSelectedFileName] = useState<string | null>(null);
+  const [importSelected, setImportSelected] = useState<SelectionMap>(emptySelection);
+  const [replaceExisting, setReplaceExisting] = useState(false);
+  const [confirmReplaceOpen, setConfirmReplaceOpen] = useState(false);
   const [isImporting, setIsImporting] = useState(false);
   const [importStatus, setImportStatus] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  // Parse quick summary of loaded import JSON
-  const parsedSummary = React.useMemo(() => {
-    if (!importJsonText.trim()) return null;
+  // Load current local items for the Export item picker
+  const loadExportCatalog = useCallback(async () => {
+    setIsLoadingExportItems(true);
+    try {
+      const [vmsRes, dbsRes, redisRes] = await Promise.all([
+        api.listVMs().catch(() => []),
+        api.listDatabases().catch(() => []),
+        api.listRedisConnections().catch(() => []),
+      ]);
+
+      const nextGroups: SettingsCategoryGroup[] = [
+        {
+          key: 'vms',
+          label: 'Virtual Machines (SSH)',
+          items: (vmsRes || []).map(toVMItem),
+        },
+        {
+          key: 'databases',
+          label: 'Database Connections',
+          items: (dbsRes || []).map(toDatabaseItem),
+        },
+        {
+          key: 'redis',
+          label: 'Redis Connections',
+          items: (redisRes || []).map(toRedisItem),
+        },
+      ];
+      setExportGroups(nextGroups);
+      setExportSelected(selectionFromGroups(nextGroups));
+    } finally {
+      setIsLoadingExportItems(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadExportCatalog();
+    const onRefresh = () => loadExportCatalog();
+    window.addEventListener('conx:settings-imported', onRefresh);
+    window.addEventListener('conx:data-reset', onRefresh);
+    return () => {
+      window.removeEventListener('conx:settings-imported', onRefresh);
+      window.removeEventListener('conx:data-reset', onRefresh);
+    };
+  }, [loadExportCatalog]);
+
+  // Parse loaded Import JSON into selectable groups
+  const parsedImport = useMemo(() => {
+    if (!importJsonText.trim()) {
+      return { valid: true, empty: true, groups: [] as SettingsCategoryGroup[] };
+    }
     try {
       const obj = JSON.parse(importJsonText);
-      const vms = Array.isArray(obj.vms) ? obj.vms.length : 0;
-      const dbs = Array.isArray(obj.databases) ? obj.databases.length : 0;
-      const redis = Array.isArray(obj.redis) ? obj.redis.length : 0;
-      return { valid: true, vms, dbs, redis };
+      const vms = Array.isArray(obj.vms) ? obj.vms.map(toVMItem) : [];
+      const dbs = Array.isArray(obj.databases) ? obj.databases.map(toDatabaseItem) : [];
+      const redis = Array.isArray(obj.redis) ? obj.redis.map(toRedisItem) : [];
+      return {
+        valid: true,
+        empty: false,
+        groups: [
+          { key: 'vms' as const, label: 'Virtual Machines (SSH)', items: vms },
+          { key: 'databases' as const, label: 'Database Connections', items: dbs },
+          { key: 'redis' as const, label: 'Redis Connections', items: redis },
+        ],
+      };
     } catch {
-      return { valid: false, vms: 0, dbs: 0, redis: 0 };
+      return { valid: false, empty: false, groups: [] as SettingsCategoryGroup[] };
     }
   }, [importJsonText]);
 
+  // Auto-select all parsed items whenever new valid JSON is loaded
+  useEffect(() => {
+    if (parsedImport.valid && !parsedImport.empty) {
+      setImportSelected(selectionFromGroups(parsedImport.groups));
+    } else {
+      setImportSelected(emptySelection());
+    }
+  }, [parsedImport]);
+
+  const toggleItemIn = (
+    setter: React.Dispatch<React.SetStateAction<SelectionMap>>,
+    category: SettingsCategoryKey,
+    id: string
+  ) => {
+    setter((prev) => {
+      const nextSet = new Set(prev[category]);
+      if (nextSet.has(id)) nextSet.delete(id);
+      else nextSet.add(id);
+      return { ...prev, [category]: nextSet };
+    });
+  };
+
+  const toggleCategoryIn = (
+    setter: React.Dispatch<React.SetStateAction<SelectionMap>>,
+    category: SettingsCategoryKey,
+    ids: string[],
+    selectAll: boolean
+  ) => {
+    setter((prev) => {
+      const nextSet = new Set(prev[category]);
+      for (const id of ids) {
+        if (selectAll) nextSet.add(id);
+        else nextSet.delete(id);
+      }
+      return { ...prev, [category]: nextSet };
+    });
+  };
+
+  const exportSelectedCount = useMemo(
+    () =>
+      exportSelected.vms.size +
+      exportSelected.databases.size +
+      exportSelected.redis.size,
+    [exportSelected]
+  );
+
+  const importSelectedCount = useMemo(
+    () =>
+      importSelected.vms.size +
+      importSelected.databases.size +
+      importSelected.redis.size,
+    [importSelected]
+  );
+
+  const buildExportOptions = (): SettingsExportOptions => {
+    const vmIds = Array.from(exportSelected.vms);
+    const databaseIds = Array.from(exportSelected.databases);
+    const redisIds = Array.from(exportSelected.redis);
+    return {
+      includeVMs: vmIds.length > 0,
+      includeDatabases: databaseIds.length > 0,
+      includeRedis: redisIds.length > 0,
+      vmIds,
+      databaseIds,
+      redisIds,
+    };
+  };
+
+  const buildImportOptions = (): SettingsImportOptions => {
+    const vmIds = Array.from(importSelected.vms);
+    const databaseIds = Array.from(importSelected.databases);
+    const redisIds = Array.from(importSelected.redis);
+    return {
+      includeVMs: vmIds.length > 0,
+      includeDatabases: databaseIds.length > 0,
+      includeRedis: redisIds.length > 0,
+      replaceExisting,
+      vmIds,
+      databaseIds,
+      redisIds,
+    };
+  };
+
   const handleExportFile = async () => {
-    if (!exportOpts.includeVMs && !exportOpts.includeDatabases && !exportOpts.includeRedis) {
-      setExportStatus({ type: 'error', message: 'Please select at least one category to export.' });
+    if (exportSelectedCount === 0) {
+      setExportStatus({ type: 'error', message: 'Please select at least one item to export.' });
       return;
     }
     setIsExporting(true);
     setExportStatus(null);
     try {
-      const savedPath = await api.exportSettingsToFile(exportOpts);
+      const savedPath = await api.exportSettingsToFile(buildExportOptions());
       if (savedPath) {
-        setExportStatus({ type: 'success', message: `Settings exported to ${savedPath}` });
+        setExportStatus({
+          type: 'success',
+          message: `Exported ${exportSelectedCount} item(s) to ${savedPath}`,
+        });
       }
     } catch (err: any) {
       setExportStatus({ type: 'error', message: err?.message || String(err) });
@@ -66,19 +287,22 @@ export const SettingsBackupPanel: React.FC<SettingsBackupPanelProps> = ({ onImpo
   };
 
   const handlePreviewAndCopy = async () => {
-    if (!exportOpts.includeVMs && !exportOpts.includeDatabases && !exportOpts.includeRedis) {
-      setExportStatus({ type: 'error', message: 'Please select at least one category to export.' });
+    if (exportSelectedCount === 0) {
+      setExportStatus({ type: 'error', message: 'Please select at least one item to export.' });
       return;
     }
     setIsExporting(true);
     setExportStatus(null);
     try {
-      const raw = await api.exportSettings(exportOpts);
+      const raw = await api.exportSettings(buildExportOptions());
       setExportedJsonPreview(raw);
       await navigator.clipboard.writeText(raw);
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
-      setExportStatus({ type: 'success', message: 'Exported JSON copied to clipboard!' });
+      setExportStatus({
+        type: 'success',
+        message: `Copied ${exportSelectedCount} selected item(s) as JSON to clipboard!`,
+      });
     } catch (err: any) {
       setExportStatus({ type: 'error', message: err?.message || String(err) });
     } finally {
@@ -104,26 +328,12 @@ export const SettingsBackupPanel: React.FC<SettingsBackupPanelProps> = ({ onImpo
     e.target.value = '';
   };
 
-  const handleImportSubmit = async () => {
-    if (!importJsonText.trim()) {
-      setImportStatus({ type: 'error', message: 'Please select a JSON file or paste JSON content first.' });
-      return;
-    }
-    if (!importOpts.includeVMs && !importOpts.includeDatabases && !importOpts.includeRedis) {
-      setImportStatus({ type: 'error', message: 'Please select at least one category to import.' });
-      return;
-    }
-    if (
-      importOpts.replaceExisting &&
-      !confirm('Replace mode will delete existing connections in the selected categories before importing. Continue?')
-    ) {
-      return;
-    }
-
+  const executeImport = async () => {
+    setConfirmReplaceOpen(false);
     setIsImporting(true);
     setImportStatus(null);
     try {
-      const result = await api.importSettings(importJsonText, importOpts);
+      const result = await api.importSettings(importJsonText, buildImportOptions());
       setImportStatus({
         type: 'success',
         message: `Successfully imported ${result.vmsImported} VM(s), ${result.databasesImported} Database(s), and ${result.redisImported} Redis profile(s).`,
@@ -137,68 +347,88 @@ export const SettingsBackupPanel: React.FC<SettingsBackupPanelProps> = ({ onImpo
     }
   };
 
+  const handleImportSubmit = async () => {
+    if (!importJsonText.trim()) {
+      setImportStatus({ type: 'error', message: 'Please select a JSON file or paste JSON content first.' });
+      return;
+    }
+    if (!parsedImport.valid) {
+      setImportStatus({ type: 'error', message: 'Invalid JSON syntax. Please check the JSON content.' });
+      return;
+    }
+    if (importSelectedCount === 0) {
+      setImportStatus({ type: 'error', message: 'Please select at least one item to import.' });
+      return;
+    }
+    if (replaceExisting) {
+      setConfirmReplaceOpen(true);
+      return;
+    }
+
+    await executeImport();
+  };
+
   return (
     <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
       {/* Export Card */}
       <div className="bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg p-5 shadow-sm flex flex-col justify-between">
         <div>
-          <div className="flex items-center gap-2.5">
-            <div className="p-2 rounded-md bg-blue-50 dark:bg-blue-900/30 text-blue-600 dark:text-blue-400">
-              <Download className="w-5 h-5" />
+          <div className="flex items-start justify-between gap-2">
+            <div className="flex items-center gap-2.5">
+              <div className="p-2 rounded-md bg-blue-50 dark:bg-blue-900/30 text-blue-600 dark:text-blue-400">
+                <Download className="w-5 h-5" />
+              </div>
+              <div>
+                <h3 className="text-base font-bold text-gray-900 dark:text-gray-100">
+                  Export Settings (JSON)
+                </h3>
+                <p className="text-xs text-gray-500 dark:text-gray-400">
+                  Choose specific VMs, Database, and Redis profiles to export.
+                </p>
+              </div>
             </div>
-            <div>
-              <h3 className="text-base font-bold text-gray-900 dark:text-gray-100">Export Settings (JSON)</h3>
-              <p className="text-xs text-gray-500 dark:text-gray-400">
-                Backup your VM, Database, and Redis connection profiles to a JSON file.
-              </p>
-            </div>
+            <button
+              type="button"
+              onClick={loadExportCatalog}
+              disabled={isLoadingExportItems}
+              title="Refresh saved connections"
+              className="p-1.5 rounded-md text-gray-400 hover:text-gray-700 dark:hover:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors disabled:opacity-40"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${isLoadingExportItems ? 'animate-spin' : ''}`} />
+            </button>
           </div>
 
-          <div className="mt-4 space-y-2.5">
-            <p className="text-xs font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400">
-              Include Categories
-            </p>
-            <label className="flex items-center gap-2.5 text-sm text-gray-700 dark:text-gray-300 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={exportOpts.includeVMs}
-                onChange={(e) => setExportOpts((s) => ({ ...s, includeVMs: e.target.checked }))}
-                className="rounded border-gray-300 dark:border-gray-600 text-blue-600 focus:ring-blue-500"
-              />
-              <span>Virtual Machines (SSH)</span>
-            </label>
-            <label className="flex items-center gap-2.5 text-sm text-gray-700 dark:text-gray-300 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={exportOpts.includeDatabases}
-                onChange={(e) => setExportOpts((s) => ({ ...s, includeDatabases: e.target.checked }))}
-                className="rounded border-gray-300 dark:border-gray-600 text-blue-600 focus:ring-blue-500"
-              />
-              <span>Database Connections (PostgreSQL / MySQL / SQLite)</span>
-            </label>
-            <label className="flex items-center gap-2.5 text-sm text-gray-700 dark:text-gray-300 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={exportOpts.includeRedis}
-                onChange={(e) => setExportOpts((s) => ({ ...s, includeRedis: e.target.checked }))}
-                className="rounded border-gray-300 dark:border-gray-600 text-blue-600 focus:ring-blue-500"
-              />
-              <span>Redis Connections</span>
-            </label>
+          <div className="mt-4">
+            <SettingsItemPicker
+              groups={exportGroups}
+              selected={exportSelected}
+              accent="blue"
+              isLoading={isLoadingExportItems}
+              emptyMessage="No saved VMs, Databases, or Redis profiles yet."
+              onToggleItem={(cat, id) => toggleItemIn(setExportSelected, cat, id)}
+              onToggleCategory={(cat, ids, all) =>
+                toggleCategoryIn(setExportSelected, cat, ids, all)
+              }
+              onSelectAll={() => setExportSelected(selectionFromGroups(exportGroups))}
+              onClearAll={() => setExportSelected(emptySelection())}
+            />
           </div>
 
           {exportedJsonPreview && (
             <div className="mt-4">
               <div className="flex items-center justify-between mb-1">
-                <span className="text-xs font-medium text-gray-500 dark:text-gray-400">JSON Preview</span>
+                <span className="text-xs font-medium text-gray-500 dark:text-gray-400">
+                  JSON Preview
+                </span>
                 <button
+                  type="button"
                   onClick={() => setExportedJsonPreview(null)}
                   className="text-xs text-gray-400 hover:text-gray-600 dark:hover:text-gray-200"
                 >
                   Hide
                 </button>
               </div>
-              <pre className="max-h-40 overflow-auto p-2.5 rounded bg-gray-900 text-gray-100 text-xs font-mono border border-gray-700">
+              <pre className="max-h-36 overflow-auto p-2.5 rounded bg-gray-900 text-gray-100 text-xs font-mono border border-gray-700">
                 {exportedJsonPreview}
               </pre>
             </div>
@@ -224,18 +454,22 @@ export const SettingsBackupPanel: React.FC<SettingsBackupPanelProps> = ({ onImpo
 
         <div className="mt-5 pt-4 border-t border-gray-100 dark:border-gray-700/60 flex items-center gap-2.5">
           <button
+            type="button"
             onClick={handleExportFile}
-            disabled={isExporting}
+            disabled={isExporting || exportSelectedCount === 0}
             className="flex-1 inline-flex items-center justify-center gap-2 px-4 py-2 rounded-md text-sm font-medium bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white transition-colors"
           >
             <Download className="w-4 h-4" />
-            {isExporting ? 'Exporting...' : 'Export JSON File'}
+            {isExporting
+              ? 'Exporting...'
+              : `Export JSON File (${exportSelectedCount})`}
           </button>
           <button
+            type="button"
             onClick={handlePreviewAndCopy}
-            disabled={isExporting}
-            className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-md text-sm font-medium border border-gray-300 dark:border-gray-600 text-gray-700 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors"
-            title="Preview and Copy JSON to Clipboard"
+            disabled={isExporting || exportSelectedCount === 0}
+            className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-md text-sm font-medium border border-gray-300 dark:border-gray-600 text-gray-700 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-700 disabled:opacity-50 transition-colors"
+            title="Preview and Copy selected JSON to Clipboard"
           >
             {copied ? <Check className="w-4 h-4 text-green-500" /> : <Copy className="w-4 h-4" />}
             <span>{copied ? 'Copied' : 'Copy JSON'}</span>
@@ -251,14 +485,16 @@ export const SettingsBackupPanel: React.FC<SettingsBackupPanelProps> = ({ onImpo
               <Upload className="w-5 h-5" />
             </div>
             <div>
-              <h3 className="text-base font-bold text-gray-900 dark:text-gray-100">Import Settings (JSON)</h3>
+              <h3 className="text-base font-bold text-gray-900 dark:text-gray-100">
+                Import Settings (JSON)
+              </h3>
               <p className="text-xs text-gray-500 dark:text-gray-400">
-                Restore or merge VM, Database, and Redis settings from a JSON file.
+                Load a backup file and pick the exact items to import.
               </p>
             </div>
           </div>
 
-          {/* File Selector */}
+          {/* File Selector & JSON Paste */}
           <div className="mt-4">
             <input
               ref={fileInputRef}
@@ -301,83 +537,62 @@ export const SettingsBackupPanel: React.FC<SettingsBackupPanelProps> = ({ onImpo
               value={importJsonText}
               onChange={(e) => setImportJsonText(e.target.value)}
               placeholder='Or paste settings JSON here ({"vms": [...], "databases": [...], "redis": [...]})'
-              rows={3}
+              rows={2}
               className="mt-2.5 w-full rounded-md border border-gray-300 dark:border-gray-600 bg-gray-50 dark:bg-gray-900/60 px-3 py-2 text-xs font-mono text-gray-800 dark:text-gray-200 focus:outline-none focus:ring-1 focus:ring-emerald-500"
             />
 
-            {parsedSummary && (
-              <div className="mt-1.5 text-xs">
-                {parsedSummary.valid ? (
-                  <span className="text-emerald-600 dark:text-emerald-400 font-medium">
-                    Detected: {parsedSummary.vms} VM(s), {parsedSummary.dbs} Database(s), {parsedSummary.redis} Redis profile(s)
-                  </span>
-                ) : (
-                  <span className="text-red-500 font-medium">Invalid JSON syntax</span>
-                )}
-              </div>
+            {!parsedImport.empty && !parsedImport.valid && (
+              <p className="mt-1.5 text-xs text-red-500 font-medium">Invalid JSON syntax</p>
             )}
           </div>
 
-          {/* Import Options */}
-          <div className="mt-3 grid grid-cols-2 gap-2">
-            <div className="space-y-1.5">
-              <p className="text-xs font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400">
-                Categories
-              </p>
-              <label className="flex items-center gap-2 text-xs text-gray-700 dark:text-gray-300 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={importOpts.includeVMs}
-                  onChange={(e) => setImportOpts((s) => ({ ...s, includeVMs: e.target.checked }))}
-                  className="rounded border-gray-300 dark:border-gray-600 text-emerald-600 focus:ring-emerald-500"
-                />
-                <span>VMs</span>
-              </label>
-              <label className="flex items-center gap-2 text-xs text-gray-700 dark:text-gray-300 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={importOpts.includeDatabases}
-                  onChange={(e) => setImportOpts((s) => ({ ...s, includeDatabases: e.target.checked }))}
-                  className="rounded border-gray-300 dark:border-gray-600 text-emerald-600 focus:ring-emerald-500"
-                />
-                <span>Databases</span>
-              </label>
-              <label className="flex items-center gap-2 text-xs text-gray-700 dark:text-gray-300 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={importOpts.includeRedis}
-                  onChange={(e) => setImportOpts((s) => ({ ...s, includeRedis: e.target.checked }))}
-                  className="rounded border-gray-300 dark:border-gray-600 text-emerald-600 focus:ring-emerald-500"
-                />
-                <span>Redis</span>
-              </label>
+          {/* Selective Import Item Picker */}
+          {!parsedImport.empty && parsedImport.valid && (
+            <div className="mt-3">
+              <SettingsItemPicker
+                groups={parsedImport.groups}
+                selected={importSelected}
+                accent="emerald"
+                emptyMessage="No VMs, Databases, or Redis items found in this JSON."
+                onToggleItem={(cat, id) => toggleItemIn(setImportSelected, cat, id)}
+                onToggleCategory={(cat, ids, all) =>
+                  toggleCategoryIn(setImportSelected, cat, ids, all)
+                }
+                onSelectAll={() =>
+                  setImportSelected(selectionFromGroups(parsedImport.groups))
+                }
+                onClearAll={() => setImportSelected(emptySelection())}
+              />
             </div>
+          )}
 
-            <div className="space-y-1.5">
-              <p className="text-xs font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400">
-                Import Mode
-              </p>
-              <label className="flex items-center gap-2 text-xs text-gray-700 dark:text-gray-300 cursor-pointer">
-                <input
-                  type="radio"
-                  name="importMode"
-                  checked={!importOpts.replaceExisting}
-                  onChange={() => setImportOpts((s) => ({ ...s, replaceExisting: false }))}
-                  className="text-emerald-600 focus:ring-emerald-500"
-                />
-                <span>Merge (Upsert & Keep Existing)</span>
-              </label>
-              <label className="flex items-center gap-2 text-xs text-gray-700 dark:text-gray-300 cursor-pointer">
-                <input
-                  type="radio"
-                  name="importMode"
-                  checked={importOpts.replaceExisting}
-                  onChange={() => setImportOpts((s) => ({ ...s, replaceExisting: true }))}
-                  className="text-red-600 focus:ring-red-500"
-                />
-                <span className="text-amber-600 dark:text-amber-400">Replace All Existing</span>
-              </label>
-            </div>
+          {/* Import Mode */}
+          <div className="mt-3 flex flex-wrap items-center gap-4">
+            <span className="text-xs font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400">
+              Mode:
+            </span>
+            <label className="flex items-center gap-1.5 text-xs text-gray-700 dark:text-gray-300 cursor-pointer">
+              <input
+                type="radio"
+                name="importMode"
+                checked={!replaceExisting}
+                onChange={() => setReplaceExisting(false)}
+                className="text-emerald-600 focus:ring-emerald-500"
+              />
+              <span>Merge (Keep Existing)</span>
+            </label>
+            <label className="flex items-center gap-1.5 text-xs text-gray-700 dark:text-gray-300 cursor-pointer">
+              <input
+                type="radio"
+                name="importMode"
+                checked={replaceExisting}
+                onChange={() => setReplaceExisting(true)}
+                className="text-red-600 focus:ring-red-500"
+              />
+              <span className="text-amber-600 dark:text-amber-400">
+                Replace Selected Categories
+              </span>
+            </label>
           </div>
 
           {importStatus && (
@@ -400,15 +615,36 @@ export const SettingsBackupPanel: React.FC<SettingsBackupPanelProps> = ({ onImpo
 
         <div className="mt-5 pt-4 border-t border-gray-100 dark:border-gray-700/60">
           <button
+            type="button"
             onClick={handleImportSubmit}
-            disabled={isImporting || !importJsonText.trim() || (parsedSummary !== null && !parsedSummary.valid)}
+            disabled={
+              isImporting ||
+              !importJsonText.trim() ||
+              !parsedImport.valid ||
+              importSelectedCount === 0
+            }
             className="w-full inline-flex items-center justify-center gap-2 px-4 py-2 rounded-md text-sm font-medium bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white transition-colors"
           >
             <Upload className="w-4 h-4" />
-            {isImporting ? 'Importing...' : 'Import Settings JSON'}
+            {isImporting
+              ? 'Importing...'
+              : importSelectedCount > 0
+              ? `Import Selected (${importSelectedCount})`
+              : 'Import Settings JSON'}
           </button>
         </div>
       </div>
+
+      <ConfirmDialog
+        isOpen={confirmReplaceOpen}
+        title="Replace Existing Connections"
+        message="Replace mode will delete all existing connections in the categories that have selected items before importing. This action cannot be undone. Continue?"
+        confirmLabel="Replace & Import"
+        variant="danger"
+        isBusy={isImporting}
+        onConfirm={executeImport}
+        onCancel={() => setConfirmReplaceOpen(false)}
+      />
     </div>
   );
 };
@@ -423,15 +659,16 @@ export const SettingsBackupModal: React.FC<SettingsBackupModalProps> = ({ isOpen
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-xs p-4">
-      <div className="bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-700 rounded-xl shadow-2xl w-full max-w-4xl max-h-[90vh] flex flex-col overflow-hidden">
+      <div className="bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-700 rounded-xl shadow-2xl w-full max-w-5xl max-h-[90vh] flex flex-col overflow-hidden">
         <div className="flex items-center justify-between px-6 py-4 bg-white dark:bg-gray-800 border-b border-gray-200 dark:border-gray-700">
           <div className="flex items-center gap-2.5">
             <FileJson className="w-5 h-5 text-blue-600 dark:text-blue-400" />
             <h2 className="text-base font-bold text-gray-900 dark:text-gray-100">
-              Import & Export Settings (VM, Database & Redis)
+              Import &amp; Export Settings (VM, Database &amp; Redis)
             </h2>
           </div>
           <button
+            type="button"
             onClick={onClose}
             className="p-1.5 rounded-lg text-gray-400 hover:text-gray-700 dark:hover:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors"
           >
