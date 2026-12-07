@@ -46,7 +46,7 @@ export const RedisConnectionList: React.FC<RedisConnectionListProps> = ({
   };
 
   return (
-    <div className="space-y-2">
+    <div className="space-y-1.5">
       {connections.map((conn) => {
         const isActive = conn.id === activeConnectionId;
         const isConnected = conn.status === 'connected';
@@ -56,7 +56,7 @@ export const RedisConnectionList: React.FC<RedisConnectionListProps> = ({
           <div
             key={conn.id}
             onClick={() => onSelect(conn.id)}
-            className={`group rounded-md border p-2.5 cursor-pointer transition-all ${
+            className={`group rounded-md border px-2.5 py-2 cursor-pointer transition-all ${
               isActive
                 ? 'border-rose-500/70 bg-rose-50/50 dark:bg-rose-950/20 dark:border-rose-500/60'
                 : 'border-gray-200 dark:border-gray-700 hover:bg-gray-50 dark:hover:bg-gray-700/50'
@@ -130,7 +130,7 @@ export const RedisConnectionList: React.FC<RedisConnectionListProps> = ({
               </div>
             </div>
 
-            <div className="mt-1 flex items-center gap-1.5 text-[11px] font-mono text-gray-500 dark:text-gray-400">
+            <div className="mt-0.5 flex items-center gap-1.5 text-[11px] font-mono text-gray-500 dark:text-gray-400">
               <span className="truncate">
                 {conn.host}:{conn.port}
               </span>

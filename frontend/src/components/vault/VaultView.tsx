@@ -1,7 +1,34 @@
-import React from 'react';
+import React, { useState } from 'react';
+import { Trash2, CheckCircle2, AlertCircle } from 'lucide-react';
+import { api } from '../../api/client';
+import { ConfirmDialog } from '../common/ConfirmDialog';
 import { SettingsBackupPanel } from './SettingsBackupPanel';
 
 export const VaultView: React.FC = () => {
+  const [confirmResetOpen, setConfirmResetOpen] = useState(false);
+  const [isResetting, setIsResetting] = useState(false);
+  const [resetError, setResetError] = useState<string | null>(null);
+  const [resetStatus, setResetStatus] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
+
+  const handleConfirmResetAll = async () => {
+    setIsResetting(true);
+    setResetError(null);
+    setResetStatus(null);
+    try {
+      await api.resetAllData();
+      setConfirmResetOpen(false);
+      setResetStatus({
+        type: 'success',
+        message: 'All saved VMs, database connections, Redis profiles, credentials, and history have been deleted.',
+      });
+      window.dispatchEvent(new CustomEvent('conx:data-reset'));
+    } catch (err: any) {
+      setResetError(err?.message || String(err) || 'Failed to reset data');
+    } finally {
+      setIsResetting(false);
+    }
+  };
+
   return (
     <div className="max-w-5xl space-y-6">
       <div className="bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg p-6 shadow-sm">
@@ -34,6 +61,70 @@ export const VaultView: React.FC = () => {
 
       {/* Settings Backup & Restore (Import / Export JSON) */}
       <SettingsBackupPanel />
+
+      {/* Danger Zone: Reset All Data */}
+      <div className="bg-red-50/60 dark:bg-red-950/20 border border-red-200 dark:border-red-900/60 rounded-lg p-5 shadow-sm">
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+          <div className="flex items-start gap-3">
+            <div className="p-2 rounded-md bg-red-100 dark:bg-red-900/40 text-red-600 dark:text-red-400 flex-shrink-0">
+              <Trash2 className="w-5 h-5" />
+            </div>
+            <div>
+              <h3 className="text-sm font-bold text-red-800 dark:text-red-300">
+                Reset All Data
+              </h3>
+              <p className="text-xs text-red-700/80 dark:text-red-300/75 mt-0.5">
+                Permanently delete all saved VMs, Database connections, Redis profiles, encrypted credentials, query &amp; command history, and close active SSH sessions.
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => {
+              setResetError(null);
+              setConfirmResetOpen(true);
+            }}
+            disabled={isResetting}
+            className="inline-flex items-center justify-center gap-2 px-4 py-2 rounded-md text-xs font-semibold bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white transition-colors flex-shrink-0"
+          >
+            <Trash2 className="w-3.5 h-3.5" />
+            <span>Reset All Data</span>
+          </button>
+        </div>
+
+        {resetStatus && (
+          <div
+            className={`mt-4 p-3 rounded-md text-xs flex items-start gap-2 border ${
+              resetStatus.type === 'success'
+                ? 'bg-green-50 dark:bg-green-900/20 border-green-200 dark:border-green-800 text-green-800 dark:text-green-300'
+                : 'bg-red-50 dark:bg-red-900/20 border-red-200 dark:border-red-800 text-red-700 dark:text-red-300'
+            }`}
+          >
+            {resetStatus.type === 'success' ? (
+              <CheckCircle2 className="w-4 h-4 flex-shrink-0 mt-0.5" />
+            ) : (
+              <AlertCircle className="w-4 h-4 flex-shrink-0 mt-0.5" />
+            )}
+            <span>{resetStatus.message}</span>
+          </div>
+        )}
+      </div>
+
+      <ConfirmDialog
+        isOpen={confirmResetOpen}
+        title="Reset All Data"
+        message="Are you sure you want to delete ALL saved data? This will permanently erase every VM, Database connection, Redis connection, stored credential, saved query, and command history, and close active SSH sessions. This action cannot be undone."
+        confirmLabel="Delete Everything"
+        variant="danger"
+        isBusy={isResetting}
+        error={resetError}
+        onConfirm={handleConfirmResetAll}
+        onCancel={() => {
+          setConfirmResetOpen(false);
+          setResetError(null);
+        }}
+      />
     </div>
   );
 };
