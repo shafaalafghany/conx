@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback, lazy, Suspense } from 'react';
+import { Wifi, WifiOff } from 'lucide-react';
 import { WindowTopBar } from './components/layout/WindowTopBar';
 import { Sidebar } from './components/layout/Sidebar';
 import { Header } from './components/layout/Header';
@@ -58,6 +59,10 @@ export default function App() {
   const [deleteVmTarget, setDeleteVmTarget] = useState<VM | null>(null);
   const [isDeletingVm, setIsDeletingVm] = useState(false);
   const [deleteVmError, setDeleteVmError] = useState<string | null>(null);
+  const [isOffline, setIsOffline] = useState<boolean>(
+    typeof navigator !== 'undefined' ? !navigator.onLine : false
+  );
+  const [backOnlineNotice, setBackOnlineNotice] = useState<boolean>(false);
 
   // Active terminal sessions
   const [sessions, setSessions] = useState<ActiveSession[]>([]);
@@ -115,7 +120,7 @@ export default function App() {
     };
   }, [loadVMs]);
 
-  const handleRefreshHealth = async () => {
+  const handleRefreshHealth = useCallback(async () => {
     setIsProbing(true);
     try {
       const updates = await api.refreshHealth();
@@ -135,7 +140,30 @@ export default function App() {
     } finally {
       setIsProbing(false);
     }
-  };
+  }, []);
+
+  // Global network offline/online detection + automatic VM health re-probe on reconnect
+  useEffect(() => {
+    let hideTimer: ReturnType<typeof setTimeout> | null = null;
+    const handleOffline = () => {
+      if (hideTimer) clearTimeout(hideTimer);
+      setBackOnlineNotice(false);
+      setIsOffline(true);
+    };
+    const handleOnline = () => {
+      setIsOffline(false);
+      setBackOnlineNotice(true);
+      handleRefreshHealth();
+      hideTimer = setTimeout(() => setBackOnlineNotice(false), 3500);
+    };
+    window.addEventListener('offline', handleOffline);
+    window.addEventListener('online', handleOnline);
+    return () => {
+      if (hideTimer) clearTimeout(hideTimer);
+      window.removeEventListener('offline', handleOffline);
+      window.removeEventListener('online', handleOnline);
+    };
+  }, [handleRefreshHealth]);
 
   const handleAddVM = async (formData: AddVMFormData) => {
     const portNum = parseInt(formData.port, 10);
@@ -269,6 +297,20 @@ export default function App() {
             activeTab={activeTab}
             onOpenSettingsModal={() => setIsSettingsModalOpen(true)}
           />
+
+          {/* Global Network Status Banner */}
+          {isOffline && (
+            <div className="px-6 py-1.5 bg-amber-50 dark:bg-amber-950/50 border-b border-amber-200 dark:border-amber-800/70 flex items-center gap-2 text-xs text-amber-800 dark:text-amber-300 flex-shrink-0">
+              <WifiOff className="w-3.5 h-3.5 flex-shrink-0" />
+              <span>You are offline — active SSH sessions and VM health checks will automatically reconnect when network returns.</span>
+            </div>
+          )}
+          {!isOffline && backOnlineNotice && (
+            <div className="px-6 py-1.5 bg-emerald-50 dark:bg-emerald-950/50 border-b border-emerald-200 dark:border-emerald-800/70 flex items-center gap-2 text-xs text-emerald-800 dark:text-emerald-300 flex-shrink-0">
+              <Wifi className="w-3.5 h-3.5 flex-shrink-0" />
+              <span>Back online — refreshing VM health and reconnecting active sessions...</span>
+            </div>
+          )}
 
         {/* Tab Body */}
         <main
