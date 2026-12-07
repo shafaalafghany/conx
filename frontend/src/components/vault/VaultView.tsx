@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Trash2, CheckCircle2, AlertCircle } from 'lucide-react';
 import { api } from '../../api/client';
 import { ConfirmDialog } from '../common/ConfirmDialog';
+import { SettingsBackupPanel } from './SettingsBackupPanel';
 
 export const VaultView: React.FC = () => {
   const [confirmResetOpen, setConfirmResetOpen] = useState(false);
@@ -29,7 +30,7 @@ export const VaultView: React.FC = () => {
   };
 
   return (
-    <div className="max-w-4xl space-y-6">
+    <div className="max-w-5xl space-y-6">
       <div className="bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg p-6 shadow-sm">
         <h2 className="text-xl font-bold text-gray-900 dark:text-gray-100 flex items-center gap-2">
           <svg className="w-6 h-6 text-amber-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -41,7 +42,7 @@ export const VaultView: React.FC = () => {
           Local cryptographic storage using Go standard <code className="font-mono text-blue-600 dark:text-blue-400">crypto/aes</code> (AES-256-GCM).
         </p>
 
-        <div className="mt-6 space-y-4">
+        <div className="mt-6 grid grid-cols-1 md:grid-cols-2 gap-4">
           <div className="p-4 rounded-md bg-green-50 dark:bg-green-900/30 border border-green-200 dark:border-green-800 text-sm text-green-800 dark:text-green-300">
             <p className="font-semibold">Encryption Engine: AES-256-GCM with Random 12-byte Nonce</p>
             <p className="mt-1 text-xs opacity-90">
@@ -57,6 +58,9 @@ export const VaultView: React.FC = () => {
           </div>
         </div>
       </div>
+
+      {/* Settings Backup & Restore (Import / Export JSON) */}
+      <SettingsBackupPanel />
 
       {/* Danger Zone: Reset All Data */}
       <div className="bg-red-50/60 dark:bg-red-950/20 border border-red-200 dark:border-red-900/60 rounded-lg p-5 shadow-sm">

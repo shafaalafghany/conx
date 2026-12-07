@@ -6,6 +6,7 @@ import { VMGrid } from './components/vm/VMGrid';
 import { AddVMModal } from './components/vm/AddVMModal';
 import { EditVMModal } from './components/vm/EditVMModal';
 import { ConfirmDialog } from './components/common/ConfirmDialog';
+import { SettingsBackupModal } from './components/vault/SettingsBackupPanel';
 import { api } from './api/client';
 import type { VM, ActiveSession, AddVMFormData, NavigationTab } from './types';
 
@@ -52,6 +53,7 @@ export default function App() {
   const [isLoading, setIsLoading] = useState(true);
   const [isProbing, setIsProbing] = useState(false);
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
+  const [isSettingsModalOpen, setIsSettingsModalOpen] = useState(false);
   const [editVm, setEditVm] = useState<VM | null>(null);
   const [deleteVmTarget, setDeleteVmTarget] = useState<VM | null>(null);
   const [isDeletingVm, setIsDeletingVm] = useState(false);
@@ -98,10 +100,15 @@ export default function App() {
       setDeleteVmTarget(null);
       loadVMs();
     };
+    const handleSettingsImported = () => {
+      loadVMs();
+    };
     window.addEventListener('conx:data-reset', handleDataReset);
+    window.addEventListener('conx:settings-imported', handleSettingsImported);
 
     return () => {
       window.removeEventListener('conx:data-reset', handleDataReset);
+      window.removeEventListener('conx:settings-imported', handleSettingsImported);
       if (wailsRuntime && wailsRuntime.EventsOff) {
         wailsRuntime.EventsOff('vm:health:update');
       }
@@ -258,7 +265,10 @@ export default function App() {
         {/* Main Content Area */}
         <div className="flex-1 flex flex-col min-w-0 overflow-hidden">
           {/* Top Header Navbar */}
-          <Header activeTab={activeTab} />
+          <Header
+            activeTab={activeTab}
+            onOpenSettingsModal={() => setIsSettingsModalOpen(true)}
+          />
 
         {/* Tab Body */}
         <main
@@ -364,6 +374,12 @@ export default function App() {
           setDeleteVmTarget(null);
           setDeleteVmError(null);
         }}
+      />
+
+      {/* Import / Export Settings Modal */}
+      <SettingsBackupModal
+        isOpen={isSettingsModalOpen}
+        onClose={() => setIsSettingsModalOpen(false)}
       />
     </div>
   );

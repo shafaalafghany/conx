@@ -205,9 +205,12 @@ export const RedisManagementPage: React.FC = () => {
       setCommandHistory([]);
       setApiError(null);
     };
+    const onImported = () => fetchConnections();
     window.addEventListener('conx:data-reset', onReset);
+    window.addEventListener('conx:settings-imported', onImported);
     return () => {
       window.removeEventListener('conx:data-reset', onReset);
+      window.removeEventListener('conx:settings-imported', onImported);
     };
   }, [fetchConnections]);
 
