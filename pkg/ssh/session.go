@@ -31,6 +31,7 @@ type Manager struct {
 	mu           sync.RWMutex
 	sessions     map[string]*Session
 	outputSender func(sessionID string, chunk string)
+	closeSender  func(sessionID string, reason string)
 }
 
 // NewManager creates a new SSH session manager
@@ -39,6 +40,13 @@ func NewManager(outputSender func(sessionID string, chunk string)) *Manager {
 		sessions:     make(map[string]*Session),
 		outputSender: outputSender,
 	}
+}
+
+// SetCloseHandler registers a callback invoked when a session terminates unexpectedly (e.g. network drop)
+func (m *Manager) SetCloseHandler(fn func(sessionID string, reason string)) {
+	m.mu.Lock()
+	m.closeSender = fn
+	m.mu.Unlock()
 }
 
 // ConnectOptions contains connection parameters for establishing SSH
@@ -152,10 +160,74 @@ func (m *Manager) StartSession(opts ConnectOptions) error {
 
 	m.sessions[opts.SessionID] = sess
 
-	// Background worker reading stdout/stderr and streaming chunks to frontend
+	// Background workers: stdout streamer + SSH keepalive probe for fast network-drop detection
 	go m.streamStdout(ctx, sess)
+	go m.keepAlive(ctx, sess)
 
 	return nil
+}
+
+// keepAlive sends periodic SSH keepalive requests so silently dropped Wi-Fi/VPN sockets are detected quickly
+func (m *Manager) keepAlive(ctx context.Context, s *Session) {
+	ticker := time.NewTicker(10 * time.Second)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			done := make(chan error, 1)
+			go func() {
+				_, _, err := s.Client.SendRequest("keepalive@openssh.com", true, nil)
+				done <- err
+			}()
+
+			select {
+			case <-ctx.Done():
+				return
+			case err := <-done:
+				if err != nil {
+					m.handleUnexpectedClose(s.ID, fmt.Sprintf("connection lost: %v", err))
+					return
+				}
+			case <-time.After(6 * time.Second):
+				m.handleUnexpectedClose(s.ID, "connection timed out (no keepalive response)")
+				return
+			}
+		}
+	}
+}
+
+func (m *Manager) handleUnexpectedClose(sessionID string, reason string) {
+	m.mu.Lock()
+	sess, exists := m.sessions[sessionID]
+	if exists {
+		delete(m.sessions, sessionID)
+	}
+	cb := m.closeSender
+	m.mu.Unlock()
+
+	if !exists || sess == nil {
+		return
+	}
+
+	sess.closeOnce.Do(func() {
+		sess.cancel()
+		if sess.Stdin != nil {
+			_ = sess.Stdin.Close()
+		}
+		if sess.Session != nil {
+			_ = sess.Session.Close()
+		}
+		if sess.Client != nil {
+			_ = sess.Client.Close()
+		}
+	})
+
+	if cb != nil {
+		cb(sessionID, reason)
+	}
 }
 
 // streamStdout reads from the SSH stdout pipe and pushes to the Wails event bus
@@ -175,7 +247,14 @@ func (m *Manager) streamStdout(ctx context.Context, s *Session) {
 				m.outputSender(s.ID, string(buf[:n]))
 			}
 			if err != nil {
-				// EOF or session closed
+				// If context wasn't manually cancelled, notify frontend so it can auto-reconnect
+				if ctx.Err() == nil {
+					reason := "session closed"
+					if err != io.EOF {
+						reason = err.Error()
+					}
+					m.handleUnexpectedClose(s.ID, reason)
+				}
 				return
 			}
 		}

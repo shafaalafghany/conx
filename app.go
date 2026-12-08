@@ -75,6 +75,9 @@ func (a *App) startup(ctx context.Context) {
 	a.sshManager = ssh.NewManager(func(sessionID string, chunk string) {
 		wailsRuntime.EventsEmit(a.ctx, "terminal:output:"+sessionID, chunk)
 	})
+	a.sshManager.SetCloseHandler(func(sessionID string, reason string) {
+		wailsRuntime.EventsEmit(a.ctx, "terminal:closed:"+sessionID, reason)
+	})
 
 	// Initialize background VM health poller
 	a.poller = monitor.NewPoller(a.ctx, a.storage, func(updates map[string]monitor.VMHealth) {

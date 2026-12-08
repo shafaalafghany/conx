@@ -93,6 +93,10 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
   );
   const { theme } = useTheme();
 
+  // Connection status & auto-reconnect trigger
+  const [connStatus, setConnStatus] = useState<'connecting' | 'connected' | 'reconnecting' | 'disconnected'>('connecting');
+  const manualReconnectRef = useRef<(() => void) | null>(null);
+
   // Search Bar state
   const [showSearchBar, setShowSearchBar] = useState(true);
   const [dirEntries, setDirEntries] = useState<DirEntry[]>([]);
@@ -435,14 +439,83 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
       syncPtySize(cols, rows);
     });
 
-    // Wait one animation frame + layout tick so container dimensions are painted before requesting SSH PTY
-    const connectTimer = setTimeout(() => {
+    // Reusable SSH connect + auto-reconnect controller (supports both Wails native & WebSocket mode)
+    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+    let retryAttempt = 0;
+    let connectingNow = false;
+    let connectedNow = false;
+
+    const clearReconnectTimer = () => {
+      if (reconnectTimer) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
+    };
+
+    const cleanupActiveTransport = () => {
+      if (wsRef.current) {
+        try {
+          wsRef.current.onopen = null;
+          wsRef.current.onmessage = null;
+          wsRef.current.onerror = null;
+          wsRef.current.onclose = null;
+          wsRef.current.close();
+        } catch {}
+        wsRef.current = null;
+      }
+      if (isNative && wailsSessionIdRef.current) {
+        const oldId = wailsSessionIdRef.current;
+        wailsSessionIdRef.current = '';
+        const wailsRuntime = (window as any).runtime;
+        if (wailsRuntime && wailsRuntime.EventsOff) {
+          wailsRuntime.EventsOff(`terminal:output:${oldId}`, `terminal:closed:${oldId}`);
+        }
+        api.closeSSHSession(oldId).catch(() => {});
+      }
+    };
+
+    const scheduleReconnect = (reason?: string) => {
       if (isDisposed) return;
+      connectedNow = false;
+      connectingNow = false;
+      setConnStatus('reconnecting');
+      clearReconnectTimer();
+
+      const delayMs = Math.min(15000, 2000 * Math.pow(2, Math.min(retryAttempt, 3)));
+      retryAttempt = Math.min(retryAttempt + 1, 5);
+
+      if (reason) {
+        term.write(`\r\n\x1b[33m[${reason} — retrying in ${Math.round(delayMs / 1000)}s...]\x1b[0m\r\n`);
+      }
+
+      reconnectTimer = setTimeout(() => {
+        reconnectTimer = null;
+        if (isDisposed) return;
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+          // Stay in reconnecting state; window 'online' event will reconnect immediately
+          scheduleReconnect();
+          return;
+        }
+        connectSSH(true);
+      }, delayMs);
+    };
+
+    const connectSSH = (isAutoReconnect = false) => {
+      if (isDisposed || connectingNow) return;
+      clearReconnectTimer();
+      cleanupActiveTransport();
+
+      connectingNow = true;
+      connectedNow = false;
+      setConnStatus(isAutoReconnect ? 'reconnecting' : 'connecting');
+
       const { cols: initialCols, rows: initialRows } = fitTerminal();
       let firstPromptSynced = false;
 
       if (isNative) {
-        term.write(`\r\n\x1b[36m[Connecting to ${host} via SSH...]\x1b[0m\r\n`);
+        if (!isAutoReconnect) {
+          term.write(`\r\n\x1b[36m[Connecting to ${host} via SSH...]\x1b[0m\r\n`);
+        }
 
         api.startSSHSession(vmID, initialCols, initialRows)
           .then((realSessionID) => {
@@ -451,10 +524,15 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
               return;
             }
             wailsSessionIdRef.current = realSessionID;
+            connectingNow = false;
+            connectedNow = true;
+            retryAttempt = 0;
+            setConnStatus('connected');
 
             const wailsRuntime = (window as any).runtime;
             if (wailsRuntime && wailsRuntime.EventsOn) {
               wailsRuntime.EventsOn(`terminal:output:${realSessionID}`, (chunk: string) => {
+                if (wailsSessionIdRef.current !== realSessionID) return;
                 term.write(chunk);
                 checkPromptPath(chunk);
 
@@ -466,9 +544,22 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
                   timers.push(setTimeout(doFitAndResize, 150));
                 }
               });
+
+              wailsRuntime.EventsOn(`terminal:closed:${realSessionID}`, (reason: string) => {
+                if (isDisposed || wailsSessionIdRef.current !== realSessionID) return;
+                wailsSessionIdRef.current = '';
+                if (wailsRuntime.EventsOff) {
+                  wailsRuntime.EventsOff(`terminal:output:${realSessionID}`, `terminal:closed:${realSessionID}`);
+                }
+                scheduleReconnect(reason || 'SSH connection lost');
+              });
             }
 
-            term.write(`\x1b[32m[Connected to ${host}]\x1b[0m\r\n\r\n`);
+            term.write(
+              isAutoReconnect
+                ? `\r\n\x1b[32m[Reconnected to ${host}]\x1b[0m\r\n`
+                : `\x1b[32m[Connected to ${host}]\x1b[0m\r\n\r\n`
+            );
 
             // Sync terminal dimensions across shell startup stages
             doFitAndResize();
@@ -480,7 +571,8 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
           .catch((err) => {
             if (isDisposed) return;
             console.error('[TerminalView] Native SSH start error:', err);
-            term.write(`\r\n\x1b[31m[SSH Connection Failed: ${err?.message || err}]\x1b[0m\r\n`);
+            const msg = err?.message || String(err) || 'SSH connection failed';
+            scheduleReconnect(isAutoReconnect ? undefined : `SSH Connection Failed: ${msg}`);
           });
       } else {
         // Browser mode (make dev-web): connect via WebSocket bridge
@@ -490,7 +582,16 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
         wsRef.current = ws;
 
         ws.onopen = () => {
-          term.write('\r\n\x1b[32m[Connected via Go SSH Gateway]\x1b[0m\r\n\r\n');
+          if (isDisposed || wsRef.current !== ws) return;
+          connectingNow = false;
+          connectedNow = true;
+          retryAttempt = 0;
+          setConnStatus('connected');
+          term.write(
+            isAutoReconnect
+              ? '\r\n\x1b[32m[Reconnected via Go SSH Gateway]\x1b[0m\r\n'
+              : '\r\n\x1b[32m[Connected via Go SSH Gateway]\x1b[0m\r\n\r\n'
+          );
           doFitAndResize();
           timers.push(setTimeout(doFitAndResize, 150));
           timers.push(setTimeout(doFitAndResize, 500));
@@ -498,6 +599,7 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
         };
 
         ws.onmessage = (event) => {
+          if (wsRef.current !== ws) return;
           const chunk = String(event.data || '');
           term.write(chunk);
           checkPromptPath(chunk);
@@ -509,13 +611,49 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
         };
 
         ws.onerror = () => {
-          term.write('\r\n\x1b[31m[SSH Connection Failed - check server or credentials]\x1b[0m\r\n');
+          // Handled in onclose to avoid duplicate reconnect triggers
         };
 
         ws.onclose = () => {
-          term.write('\r\n\x1b[33m[SSH Session Terminated]\x1b[0m\r\n');
+          if (isDisposed || wsRef.current !== ws) return;
+          wsRef.current = null;
+          scheduleReconnect(connectedNow ? 'SSH connection lost' : 'SSH connection failed');
         };
       }
+    };
+
+    manualReconnectRef.current = () => {
+      retryAttempt = 0;
+      connectingNow = false;
+      connectSSH(true);
+    };
+
+    const handleOnline = () => {
+      if (isDisposed) return;
+      if (!connectedNow) {
+        retryAttempt = 0;
+        clearReconnectTimer();
+        connectingNow = false;
+        connectSSH(true);
+      }
+    };
+
+    const handleOffline = () => {
+      if (isDisposed) return;
+      if (connectedNow || connectingNow) {
+        term.write('\r\n\x1b[33m[Network offline — will auto-reconnect when connection returns...]\x1b[0m\r\n');
+        cleanupActiveTransport();
+        scheduleReconnect();
+      }
+    };
+
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+
+    // Wait one animation frame + layout tick so container dimensions are painted before requesting SSH PTY
+    const connectTimer = setTimeout(() => {
+      if (isDisposed) return;
+      connectSSH(false);
     }, 50);
     timers.push(connectTimer);
 
@@ -554,7 +692,11 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
 
     return () => {
       isDisposed = true;
+      manualReconnectRef.current = null;
+      clearReconnectTimer();
       timers.forEach((t) => clearTimeout(t));
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
       window.removeEventListener('resize', doFitAndResize);
       if (resizeObserver) {
         resizeObserver.disconnect();
@@ -562,19 +704,7 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
       resizeDisposable.dispose();
       dataDisposable.dispose();
       selectionDisposable.dispose();
-      if (wsRef.current) {
-        wsRef.current.close();
-      }
-      if (isNative) {
-        const targetId = wailsSessionIdRef.current;
-        const wailsRuntime = (window as any).runtime;
-        if (wailsRuntime && wailsRuntime.EventsOff && targetId) {
-          wailsRuntime.EventsOff(`terminal:output:${targetId}`);
-        }
-        if (targetId) {
-          api.closeSSHSession(targetId).catch(() => {});
-        }
-      }
+      cleanupActiveTransport();
       term.dispose();
     };
   }, [sessionID, vmID, host, onResize, onSendInput, checkPromptPath]);
@@ -629,10 +759,39 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
           <span className="text-[11px] font-mono text-slate-400">
             ({host})
           </span>
-          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] bg-emerald-50 text-emerald-700 border border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-400 dark:border-emerald-800">
-            <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"></span>
-            Connected
-          </span>
+          {connStatus === 'connected' ? (
+            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] bg-emerald-50 text-emerald-700 border border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-400 dark:border-emerald-800">
+              <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"></span>
+              Connected
+            </span>
+          ) : connStatus === 'connecting' || connStatus === 'reconnecting' ? (
+            <span className="inline-flex items-center gap-1.5">
+              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] bg-amber-50 text-amber-700 border border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800">
+                <span className="w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse"></span>
+                {connStatus === 'reconnecting' ? 'Reconnecting...' : 'Connecting...'}
+              </span>
+              {connStatus === 'reconnecting' && (
+                <button
+                  type="button"
+                  onClick={() => manualReconnectRef.current?.()}
+                  className="px-1.5 py-0.5 rounded text-[10px] font-medium bg-amber-100 hover:bg-amber-200 text-amber-900 dark:bg-amber-900/50 dark:hover:bg-amber-900 dark:text-amber-200 transition-colors"
+                  title="Try reconnecting right now"
+                >
+                  Retry now
+                </button>
+              )}
+            </span>
+          ) : (
+            <button
+              type="button"
+              onClick={() => manualReconnectRef.current?.()}
+              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 dark:bg-rose-950/40 dark:text-rose-400 dark:border-rose-800"
+              title="Click to reconnect SSH session"
+            >
+              <span className="w-1.5 h-1.5 rounded-full bg-rose-500"></span>
+              Disconnected · Reconnect
+            </button>
+          )}
         </div>
 
         <div className="flex items-center gap-1">

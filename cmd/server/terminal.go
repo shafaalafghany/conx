@@ -142,6 +142,41 @@ func (s *Server) handleSSHWebSocket(w http.ResponseWriter, r *http.Request) {
 	}
 	defer ws.Close()
 
+	keepAliveDone := make(chan struct{})
+	defer close(keepAliveDone)
+
+	// Periodic SSH keepalive so silent network/VPN drops close the bridge quickly
+	go func() {
+		ticker := time.NewTicker(10 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-keepAliveDone:
+				return
+			case <-ticker.C:
+				probe := make(chan error, 1)
+				go func() {
+					_, _, perr := client.SendRequest("keepalive@openssh.com", true, nil)
+					probe <- perr
+				}()
+				select {
+				case <-keepAliveDone:
+					return
+				case perr := <-probe:
+					if perr != nil {
+						_ = client.Close()
+						_ = ws.Close()
+						return
+					}
+				case <-time.After(6 * time.Second):
+					_ = client.Close()
+					_ = ws.Close()
+					return
+				}
+			}
+		}
+	}()
+
 	// Goroutine: SSH stdout -> WebSocket write
 	go func() {
 		buf := make([]byte, 2048)
