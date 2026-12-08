@@ -371,7 +371,7 @@ export const SettingsBackupPanel: React.FC<SettingsBackupPanelProps> = ({ onImpo
   return (
     <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
       {/* Export Card */}
-      <div className="bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg p-5 shadow-sm flex flex-col justify-between">
+      <div className="min-w-0 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg p-5 shadow-sm flex flex-col justify-between">
         <div>
           <div className="flex items-start justify-between gap-2">
             <div className="flex items-center gap-2.5">
@@ -452,7 +452,7 @@ export const SettingsBackupPanel: React.FC<SettingsBackupPanelProps> = ({ onImpo
           )}
         </div>
 
-        <div className="mt-5 pt-4 border-t border-gray-100 dark:border-gray-700/60 flex items-center gap-2.5">
+        <div className="mt-5 pt-4 border-t border-gray-100 dark:border-gray-700/60 flex flex-wrap items-center gap-2.5">
           <button
             type="button"
             onClick={handleExportFile}
@@ -478,8 +478,8 @@ export const SettingsBackupPanel: React.FC<SettingsBackupPanelProps> = ({ onImpo
       </div>
 
       {/* Import Card */}
-      <div className="bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg p-5 shadow-sm flex flex-col justify-between">
-        <div>
+      <div className="min-w-0 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg p-5 shadow-sm flex flex-col justify-between">
+        <div className="flex-1 flex flex-col">
           <div className="flex items-center gap-2.5">
             <div className="p-2 rounded-md bg-emerald-50 dark:bg-emerald-900/30 text-emerald-600 dark:text-emerald-400">
               <Upload className="w-5 h-5" />
@@ -495,7 +495,7 @@ export const SettingsBackupPanel: React.FC<SettingsBackupPanelProps> = ({ onImpo
           </div>
 
           {/* File Selector & JSON Paste */}
-          <div className="mt-4">
+          <div className={`mt-4 flex flex-col ${parsedImport.empty || !parsedImport.valid ? 'flex-1' : ''}`}>
             <input
               ref={fileInputRef}
               type="file"
@@ -537,8 +537,10 @@ export const SettingsBackupPanel: React.FC<SettingsBackupPanelProps> = ({ onImpo
               value={importJsonText}
               onChange={(e) => setImportJsonText(e.target.value)}
               placeholder='Or paste settings JSON here ({"vms": [...], "databases": [...], "redis": [...]})'
-              rows={2}
-              className="mt-2.5 w-full rounded-md border border-gray-300 dark:border-gray-600 bg-gray-50 dark:bg-gray-900/60 px-3 py-2 text-xs font-mono text-gray-800 dark:text-gray-200 focus:outline-none focus:ring-1 focus:ring-emerald-500"
+              rows={parsedImport.empty || !parsedImport.valid ? 5 : 2}
+              className={`mt-2.5 w-full rounded-md border border-gray-300 dark:border-gray-600 bg-gray-50 dark:bg-gray-900/60 px-3 py-2 text-xs font-mono text-gray-800 dark:text-gray-200 focus:outline-none focus:ring-1 focus:ring-emerald-500 resize-y ${
+                parsedImport.empty || !parsedImport.valid ? 'flex-1 min-h-[140px]' : ''
+              }`}
             />
 
             {!parsedImport.empty && !parsedImport.valid && (

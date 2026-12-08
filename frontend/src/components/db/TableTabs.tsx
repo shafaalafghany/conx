@@ -1,8 +1,9 @@
 'use client';
 
-import { useCallback } from 'react';
+import { useCallback, useMemo } from 'react';
 import QueryResults from './QueryResults';
 import type { QueryResult } from './query-results-utils';
+import { parseTrailingLimit } from './sql-editor-utils';
 
 export interface TableTab {
   id: string; // unique key: connId.dbName.tableName or query.N
@@ -21,6 +22,7 @@ export interface TableTabsProps {
   onSelectTab: (tabId: string) => void;
   onCloseTab: (tabId: string) => void;
   onRefreshTab: (tab: TableTab) => void;
+  onPageChange?: (tab: TableTab, offset: number, limit: number) => void;
   onExport: (tab: TableTab) => void;
   onCopyQuery?: (sql: string) => void;
   onExecuteUpdate?: (sql: string) => void;
@@ -32,6 +34,7 @@ export default function TableTabs({
   onSelectTab,
   onCloseTab,
   onRefreshTab,
+  onPageChange,
   onExport,
   onCopyQuery,
   onExecuteUpdate,
@@ -43,6 +46,18 @@ export default function TableTabs({
       onExport(activeTab);
     }
   }, [activeTab, onExport]);
+
+  const pagination = useMemo(() => {
+    if (!activeTab || !onPageChange || !activeTab.sql) return undefined;
+    if (!/^\s*(SELECT|WITH)\b/i.test(activeTab.sql)) return undefined;
+    const parsed = parseTrailingLimit(activeTab.sql);
+    if (!parsed || parsed.limit <= 0) return undefined;
+    return {
+      limit: parsed.limit,
+      offset: parsed.offset,
+      onChange: (offset: number, limit: number) => onPageChange(activeTab, offset, limit),
+    };
+  }, [activeTab, onPageChange]);
 
   if (tabs.length === 0) {
     return (
@@ -137,6 +152,7 @@ export default function TableTabs({
               onExport={handleExport}
               onCopyQuery={onCopyQuery}
               onExecuteUpdate={onExecuteUpdate}
+              pagination={pagination}
               tableName={activeTab.dbName !== 'Query' ? `\`${activeTab.dbName}\`.\`${activeTab.tableName}\`` : undefined}
             />
           </div>

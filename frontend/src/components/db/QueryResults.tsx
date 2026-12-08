@@ -23,7 +23,15 @@ export interface QueryResultsProps {
   tableName?: string;
   /** Execute an UPDATE query directly */
   onExecuteUpdate?: (sql: string) => void;
+  /** Optional LIMIT/OFFSET pagination controls */
+  pagination?: {
+    limit: number;
+    offset: number;
+    onChange: (offset: number, limit: number) => void;
+  };
 }
+
+const PAGE_SIZE_OPTIONS = [50, 100, 300, 500, 1000];
 
 interface ContextMenuState {
   visible: boolean;
@@ -55,8 +63,13 @@ export default function QueryResults({
   onCopyQuery,
   tableName,
   onExecuteUpdate,
+  pagination,
 }: QueryResultsProps) {
   const [selectedRowIdx, setSelectedRowIdx] = useState<number | null>(null);
+  const [recordView, setRecordView] = useState(false);
+  const [recordFilter, setRecordFilter] = useState('');
+  const [copiedField, setCopiedField] = useState<string | null>(null);
+  const containerRef = useRef<HTMLDivElement>(null);
   const [contextMenu, setContextMenu] = useState<ContextMenuState>({ visible: false, x: 0, y: 0, rowIdx: -1, colIdx: -1 });
   const [editingCell, setEditingCell] = useState<EditingCell | null>(null);
   const [pendingEdit, setPendingEdit] = useState<PendingEdit | null>(null);
@@ -165,7 +178,75 @@ export default function QueryResults({
   const handleRowClick = useCallback((rowIdx: number) => {
     if (editingCell) return;
     setSelectedRowIdx((prev) => (prev === rowIdx ? null : rowIdx));
+    containerRef.current?.focus({ preventScroll: true });
   }, [editingCell]);
+
+  // Reset selection & record view whenever a new result arrives (refresh, filter, page change)
+  useEffect(() => {
+    setSelectedRowIdx(null);
+    setRecordView(false);
+  }, [result]);
+
+  const rowCountTotal = result?.rows?.length ?? 0;
+
+  const scrollRowIntoView = useCallback((idx: number) => {
+    requestAnimationFrame(() => {
+      containerRef.current
+        ?.querySelector<HTMLElement>(`[data-row-idx="${idx}"]`)
+        ?.scrollIntoView({ block: 'nearest' });
+    });
+  }, []);
+
+  const moveSelection = useCallback(
+    (delta: number) => {
+      if (rowCountTotal === 0) return;
+      setSelectedRowIdx((prev) => {
+        const base = prev === null ? (delta > 0 ? -1 : rowCountTotal) : prev;
+        const next = Math.min(rowCountTotal - 1, Math.max(0, base + delta));
+        scrollRowIntoView(next);
+        return next;
+      });
+    },
+    [rowCountTotal, scrollRowIntoView]
+  );
+
+  const handleGridKeyDown = useCallback(
+    (e: React.KeyboardEvent<HTMLDivElement>) => {
+      const target = e.target as HTMLElement;
+      if (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT') {
+        return;
+      }
+      if (editingCell || displayState !== 'select') return;
+
+      if (e.key === 'Tab' && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        if (selectedRowIdx === null) return;
+        e.preventDefault();
+        setRecordView((prev) => !prev);
+        return;
+      }
+      if (e.key === 'Escape' && recordView) {
+        e.preventDefault();
+        setRecordView(false);
+        return;
+      }
+      if (e.key === 'ArrowDown' || (recordView && e.key === 'ArrowRight')) {
+        e.preventDefault();
+        moveSelection(1);
+        return;
+      }
+      if (e.key === 'ArrowUp' || (recordView && e.key === 'ArrowLeft')) {
+        e.preventDefault();
+        moveSelection(-1);
+      }
+    },
+    [editingCell, displayState, selectedRowIdx, recordView, moveSelection]
+  );
+
+  const copyFieldValue = useCallback((col: string, val: any) => {
+    navigator.clipboard.writeText(getFullCellValue(val));
+    setCopiedField(col);
+    setTimeout(() => setCopiedField((curr) => (curr === col ? null : curr)), 1500);
+  }, []);
 
   const handleCellContextMenu = useCallback((e: React.MouseEvent, rowIdx: number, colIdx: number) => {
     e.preventDefault();
@@ -363,8 +444,11 @@ export default function QueryResults({
 
   return (
     <div
+      ref={containerRef}
+      tabIndex={0}
+      onKeyDown={handleGridKeyDown}
       data-testid="query-results"
-      className="flex flex-col border border-gray-200 dark:border-gray-700 rounded-lg overflow-hidden h-full relative bg-white dark:bg-gray-800"
+      className="flex flex-col border border-gray-200 dark:border-gray-700 rounded-lg overflow-hidden h-full relative bg-white dark:bg-gray-800 focus:outline-none"
     >
       {/* Header bar */}
       <div className="flex items-center justify-between px-3 py-2 bg-gray-50 dark:bg-gray-800 border-b border-gray-200 dark:border-gray-700">
@@ -379,6 +463,28 @@ export default function QueryResults({
           )}
         </div>
         <div className="flex items-center gap-3">
+          {displayState === 'select' && result && (
+            <button
+              type="button"
+              onClick={() => {
+                if (selectedRowIdx === null) setSelectedRowIdx(0);
+                setRecordView((prev) => !prev);
+                containerRef.current?.focus({ preventScroll: true });
+              }}
+              className={`px-2.5 py-1 text-xs font-medium rounded border transition-colors ${
+                recordView
+                  ? 'bg-blue-600 border-blue-600 text-white hover:bg-blue-700'
+                  : 'text-gray-700 dark:text-gray-200 bg-white dark:bg-gray-700 hover:bg-gray-50 dark:hover:bg-gray-600 border-gray-300 dark:border-gray-600'
+              }`}
+              title="Toggle record (vertical) view for the selected row (Tab)"
+              data-testid="record-view-toggle"
+            >
+              {recordView ? 'Grid View' : 'Record View'}
+              <kbd className={`ml-1.5 px-1 text-[9px] rounded border ${recordView ? 'border-blue-300/60' : 'border-gray-300 dark:border-gray-500'}`}>
+                Tab
+              </kbd>
+            </button>
+          )}
           {result && !isLoading && (
             <span data-testid="execution-time" className="text-xs font-mono text-gray-500 dark:text-gray-400">
               {formatExecutionTime(result.executionTimeMs)}
@@ -452,8 +558,100 @@ export default function QueryResults({
           </div>
         )}
 
+        {/* Record (vertical) view of the selected row */}
+        {displayState === 'select' && result && recordView && selectedRowIdx !== null && result.rows[selectedRowIdx] && (
+          <div data-testid="record-view" className="flex flex-col min-h-full">
+            <div className="sticky top-0 z-10 flex items-center justify-between gap-2 px-3 py-2 bg-gray-100 dark:bg-gray-800 border-b border-gray-200 dark:border-gray-700">
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => moveSelection(-1)}
+                  disabled={selectedRowIdx <= 0}
+                  className="px-2 py-0.5 text-xs rounded border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-600 disabled:opacity-40"
+                  title="Previous row (↑ / ←)"
+                >
+                  ‹ Prev
+                </button>
+                <span className="text-xs font-mono text-gray-600 dark:text-gray-300">
+                  Row {(pagination?.offset ?? 0) + selectedRowIdx + 1}
+                  <span className="text-gray-400"> · {selectedRowIdx + 1} / {result.rows.length}</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => moveSelection(1)}
+                  disabled={selectedRowIdx >= result.rows.length - 1}
+                  className="px-2 py-0.5 text-xs rounded border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-600 disabled:opacity-40"
+                  title="Next row (↓ / →)"
+                >
+                  Next ›
+                </button>
+              </div>
+              <input
+                type="text"
+                value={recordFilter}
+                onChange={(e) => setRecordFilter(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape') {
+                    setRecordFilter('');
+                    containerRef.current?.focus({ preventScroll: true });
+                  }
+                }}
+                placeholder="Filter fields..."
+                className="w-48 px-2 py-1 text-xs font-mono rounded border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-900 text-gray-900 dark:text-gray-100 placeholder-gray-400 focus:outline-none focus:ring-1 focus:ring-blue-500"
+              />
+            </div>
+            <table className="w-full table-fixed text-left font-mono">
+              <tbody className="divide-y divide-gray-100 dark:divide-gray-800 bg-white dark:bg-gray-900">
+                {result.columns
+                  .filter((col) => {
+                    const q = recordFilter.trim().toLowerCase();
+                    if (!q) return true;
+                    return (
+                      col.toLowerCase().includes(q) ||
+                      getFullCellValue(result.rows[selectedRowIdx][col]).toLowerCase().includes(q)
+                    );
+                  })
+                  .map((col) => {
+                    const val = result.rows[selectedRowIdx][col];
+                    const isNull = val === null;
+                    return (
+                      <tr key={col} className="group hover:bg-gray-50 dark:hover:bg-gray-800/60">
+                        <td
+                          className={`w-56 px-3 py-1.5 text-[11px] font-semibold align-top border-r border-gray-100 dark:border-gray-800 truncate ${
+                            pkColumn === col ? 'text-green-600 dark:text-green-400' : 'text-gray-500 dark:text-gray-400'
+                          }`}
+                          title={col}
+                        >
+                          {pkColumn === col && <span className="mr-1">🔑</span>}
+                          {col}
+                        </td>
+                        <td
+                          className={`px-3 py-1.5 text-xs whitespace-pre-wrap break-all select-text ${
+                            isNull ? 'text-gray-400 dark:text-gray-500 italic' : 'text-gray-900 dark:text-gray-100'
+                          }`}
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <span className="min-w-0">{isNull ? 'NULL' : getFullCellValue(val)}</span>
+                            <button
+                              type="button"
+                              onClick={() => copyFieldValue(col, val)}
+                              className="flex-shrink-0 px-1.5 py-0.5 text-[10px] font-sans rounded text-gray-400 hover:text-gray-700 dark:hover:text-gray-200 hover:bg-gray-200 dark:hover:bg-gray-700 opacity-0 group-hover:opacity-100 transition-opacity"
+                              title="Copy value"
+                            >
+                              {copiedField === col ? '✓ Copied' : 'Copy'}
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+              </tbody>
+            </table>
+          </div>
+        )}
+
         {/* SELECT results table */}
-        {displayState === 'select' && result && (
+        {displayState === 'select' && result && !(recordView && selectedRowIdx !== null) && (
           <table data-testid="results-table" className="table-fixed text-left min-w-full divide-y divide-gray-200 dark:divide-gray-700">
             <thead className="sticky top-0 bg-gray-100 dark:bg-gray-800 border-b border-gray-200 dark:border-gray-700 z-10 select-none">
               <tr>
@@ -497,6 +695,7 @@ export default function QueryResults({
               {result.rows.map((row, rowIdx) => (
                 <tr
                   key={rowIdx}
+                  data-row-idx={rowIdx}
                   onClick={() => handleRowClick(rowIdx)}
                   className={`transition-colors ${
                     selectedRowIdx === rowIdx
@@ -559,12 +758,70 @@ export default function QueryResults({
 
       {/* Footer */}
       {displayState === 'select' && result && (
-        <div className="px-3 py-1.5 bg-gray-50 dark:bg-gray-800 border-t border-gray-200 dark:border-gray-700 flex items-center justify-between text-xs text-gray-500 dark:text-gray-400">
-          <span data-testid="row-count">
-            {result.rowCount} {result.rowCount === 1 ? 'row' : 'rows'}
-          </span>
-          <span className="text-[10px] text-gray-400 dark:text-gray-500">
-            Double-click cell to edit • Right-click cell for options & full view • Drag column border to resize
+        <div className="px-3 py-1.5 bg-gray-50 dark:bg-gray-800 border-t border-gray-200 dark:border-gray-700 flex items-center justify-between gap-3 text-xs text-gray-500 dark:text-gray-400">
+          <div className="flex items-center gap-2 flex-shrink-0">
+            <span data-testid="row-count">
+              {result.rowCount} {result.rowCount === 1 ? 'row' : 'rows'}
+            </span>
+
+            {pagination && (
+              <div className="flex items-center gap-1" data-testid="results-pagination">
+                <span className="text-gray-300 dark:text-gray-600">|</span>
+                <button
+                  type="button"
+                  onClick={() => pagination.onChange(0, pagination.limit)}
+                  disabled={isLoading || pagination.offset === 0}
+                  className="px-1.5 py-0.5 rounded border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 text-gray-700 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-600 disabled:opacity-40"
+                  title="First page"
+                >
+                  «
+                </button>
+                <button
+                  type="button"
+                  onClick={() => pagination.onChange(Math.max(0, pagination.offset - pagination.limit), pagination.limit)}
+                  disabled={isLoading || pagination.offset === 0}
+                  className="px-1.5 py-0.5 rounded border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 text-gray-700 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-600 disabled:opacity-40"
+                  title="Previous page"
+                >
+                  ‹
+                </button>
+                <span className="px-1 font-mono text-gray-600 dark:text-gray-300">
+                  Page {Math.floor(pagination.offset / pagination.limit) + 1}
+                  {result.rowCount > 0 && (
+                    <span className="text-gray-400">
+                      {' '}({pagination.offset + 1}–{pagination.offset + result.rowCount})
+                    </span>
+                  )}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => pagination.onChange(pagination.offset + pagination.limit, pagination.limit)}
+                  disabled={isLoading || result.rowCount < pagination.limit}
+                  className="px-1.5 py-0.5 rounded border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 text-gray-700 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-600 disabled:opacity-40"
+                  title="Next page"
+                >
+                  ›
+                </button>
+                <select
+                  value={pagination.limit}
+                  onChange={(e) => pagination.onChange(0, Number(e.target.value))}
+                  disabled={isLoading}
+                  className="ml-1 px-1 py-0.5 text-[11px] rounded border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 text-gray-700 dark:text-gray-200 focus:outline-none"
+                  title="Rows per page"
+                >
+                  {Array.from(new Set([...PAGE_SIZE_OPTIONS, pagination.limit]))
+                    .sort((a, b) => a - b)
+                    .map((n) => (
+                      <option key={n} value={n}>
+                        {n} / page
+                      </option>
+                    ))}
+                </select>
+              </div>
+            )}
+          </div>
+          <span className="text-[10px] text-gray-400 dark:text-gray-500 truncate">
+            Click row + Tab for record view • ↑↓ navigate rows • Double-click cell to edit • Right-click cell for options
           </span>
         </div>
       )}

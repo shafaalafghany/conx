@@ -30,7 +30,7 @@ export const VaultView: React.FC = () => {
   };
 
   return (
-    <div className="max-w-5xl space-y-6">
+    <div className="w-full space-y-6 pb-4">
       <div className="bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg p-6 shadow-sm">
         <h2 className="text-xl font-bold text-gray-900 dark:text-gray-100 flex items-center gap-2">
           <svg className="w-6 h-6 text-amber-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -50,9 +50,9 @@ export const VaultView: React.FC = () => {
             </p>
           </div>
 
-          <div className="p-4 rounded-md bg-gray-50 dark:bg-gray-700/50 border border-gray-200 dark:border-gray-700 text-sm">
+          <div className="p-4 rounded-md bg-gray-50 dark:bg-gray-700/50 border border-gray-200 dark:border-gray-700 text-sm min-w-0">
             <p className="font-semibold text-gray-800 dark:text-gray-200">Storage Location</p>
-            <p className="mt-1 text-xs font-mono text-gray-600 dark:text-gray-300">
+            <p className="mt-1 text-xs font-mono text-gray-600 dark:text-gray-300 break-all">
               ~/Library/Application Support/conx/conx.db
             </p>
           </div>

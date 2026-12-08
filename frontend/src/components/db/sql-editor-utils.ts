@@ -70,7 +70,7 @@ export function parseSqlClauses(sql: string): ParsedSqlClauses {
   let orderBy = '';
   let limit = '';
 
-  const limitMatch = clean.match(/[\s\r\n]+LIMIT[\s\r\n]+(\d+(?:[\s\r\n]*,[\s\r\n]*\d+)?|\d+[\s\r\n]+OFFSET[\s\r\n]+\d+)/i);
+  const limitMatch = clean.match(/[\s\r\n]+LIMIT[\s\r\n]+(\d+[\s\r\n]+OFFSET[\s\r\n]+\d+|\d+(?:[\s\r\n]*,[\s\r\n]*\d+)?)/i);
   if (limitMatch && limitMatch.index !== undefined) {
     limit = limitMatch[0];
     clean = clean.slice(0, limitMatch.index);
@@ -109,5 +109,38 @@ export function buildSqlWithClauses(base: string, where: string, orderBy: string
     parts.push(limit.trim());
   }
   return parts.join(' ');
+}
+
+export interface LimitOffset {
+  limit: number;
+  offset: number;
+}
+
+const TRAILING_LIMIT_RE =
+  /\s+LIMIT\s+(?:(\d+)\s+OFFSET\s+(\d+)|(\d+)\s*,\s*(\d+)|(\d+))\s*;?\s*$/i;
+
+/**
+ * Parses a trailing LIMIT clause (`LIMIT n`, `LIMIT n OFFSET o`, `LIMIT o, n`) at the end of a SQL statement.
+ * Returns null when the statement has no trailing LIMIT.
+ */
+export function parseTrailingLimit(sql: string): LimitOffset | null {
+  const m = (sql || '').match(TRAILING_LIMIT_RE);
+  if (!m) return null;
+  if (m[1] !== undefined) return { limit: Number(m[1]), offset: Number(m[2]) };
+  if (m[3] !== undefined) return { limit: Number(m[4]), offset: Number(m[3]) };
+  return { limit: Number(m[5]), offset: 0 };
+}
+
+/**
+ * Replaces (or appends) the trailing LIMIT clause with `LIMIT limit [OFFSET offset]`, preserving the rest of the query.
+ */
+export function replaceTrailingLimit(sql: string, limit: number, offset: number): string {
+  const trimmed = (sql || '').trim();
+  const clause = `LIMIT ${limit}${offset > 0 ? ` OFFSET ${offset}` : ''}`;
+  const m = trimmed.match(TRAILING_LIMIT_RE);
+  if (m && m.index !== undefined) {
+    return `${trimmed.slice(0, m.index)} ${clause}`;
+  }
+  return `${trimmed.replace(/;+\s*$/, '')} ${clause}`;
 }
 
