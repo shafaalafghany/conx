@@ -20,6 +20,8 @@ export interface SQLEditorProps {
   schema?: SQLNamespace;
   /** Height in pixels of the editor component when resizable */
   height?: number;
+  /** Optional handler to collapse/hide the editor */
+  onHide?: () => void;
 }
 
 /**
@@ -182,6 +184,7 @@ export default function SQLEditor({
   placeholder,
   schema,
   height,
+  onHide,
 }: SQLEditorProps) {
   const { theme } = useTheme();
   const editorRef = useRef<HTMLDivElement>(null);
@@ -350,17 +353,34 @@ export default function SQLEditor({
             • Select text to run partial query
           </span>
         </div>
-        <button
-          type="button"
-          onMouseDown={(e) => e.preventDefault()}
-          onClick={handleRun}
-          disabled={disabled}
-          className="px-4 py-1.5 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 disabled:bg-blue-400 dark:disabled:bg-blue-900/50 disabled:cursor-not-allowed rounded-md shadow-sm transition-colors"
-          data-testid="sql-editor-run-btn"
-          aria-label="Run Query"
-        >
-          Run Query
-        </button>
+        <div className="flex items-center gap-1.5">
+          {onHide && (
+            <button
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={onHide}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-gray-600 dark:text-gray-300 bg-white dark:bg-gray-700 hover:bg-gray-100 dark:hover:bg-gray-600 border border-gray-300 dark:border-gray-600 rounded-md transition-colors"
+              title="Hide SQL query editor"
+              data-testid="sql-editor-hide-btn"
+            >
+              <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 15l7-7 7 7" />
+              </svg>
+              Hide
+            </button>
+          )}
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={handleRun}
+            disabled={disabled}
+            className="px-4 py-1.5 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 disabled:bg-blue-400 dark:disabled:bg-blue-900/50 disabled:cursor-not-allowed rounded-md shadow-sm transition-colors"
+            data-testid="sql-editor-run-btn"
+            aria-label="Run Query"
+          >
+            Run Query
+          </button>
+        </div>
       </div>
     </div>
   );
